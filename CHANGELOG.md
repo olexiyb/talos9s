@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.5.0
+
+Talos upgrades: a plan that says whether the cluster can roll to its next version now and why not, and an Upgrade operation that rolls one node. talos9s can also update itself, and Diagnostics now flags the same etcd problems as the etcd view.
+
+### Behavior changes
+
+- **Update check at start and daily.** talos9s checks for a new release each time it starts (unless it checked within the hour) and once a day while running, instead of at most once a day at start. `--no-update-check`, `TALOS9S_NO_UPDATE_CHECK` and `DO_NOT_TRACK` still turn it off.
+- **New key `u`** in the tree opens the Upgrade view, and **`U`** updates talos9s (see below).
+- **Operations has six entries:** Upgrade is `6` in the drop list.
+
+### Features
+
+**Upgrade plan (`u`, and `talos9s upgrade plan`)** answers "can this cluster roll to its next Talos version now, and if not, why?" for the version the machine configs name, or one you give (`--talos`).
+- Per node: the installer image exists and keeps the node's extensions (one that drops an extension fails), the upgrade path and Kubernetes support.
+- Cluster: other upgrades in progress (tuppr), nodes Ready, etcd quorum without each node, PodDisruptionBudgets, DRBD (no resync, no StandAlone link, no out-of-sync data toward a Primary), LINSTOR, ZFS LocalPV and CloudNativePG.
+- Your own checks: an optional upgrade config (`~/.talos9s/upgrades/<context>.yaml`) sets the node selector and order, turns built-in checks off and adds CEL checks on any Kubernetes object.
+- Each check passes, fails or is unknown; unknown stops the plan but is never shown as a failure. It reads only. On the command line `--output json` and the exit code (0 ready, 1 failed, 2 unknown, 3 no plan) suit CI; `y` in the view copies that command.
+
+**Upgrade operation** (Operations, one node, Talos 1.13 and later): starts only when the node's plan passes. It pulls and writes the new image (nothing disturbs the node until then), drains with your drain options, hands etcd leadership over, reboots, and counts the node upgraded when it is Ready on the target version with etcd healthy. A node that comes back on its old version stays cordoned, with the reason. `t` in the confirmation types another version. Confirmed and audited like the other operations.
+
+**Self-update (`U`).** When a newer release is out and talos9s was installed with the release installer, `U` asks, runs the installer's `talos9s-update` and starts the new version on the view you were in. Builds from source or Nix show the notice only.
+
+**Diagnostics: etcd member checks.** On a control plane node, Etcd now reports what the etcd view does for that member: apply lag (an error past the threshold), far behind the leader, close to the quota, and fragmentation with the `talosctl etcd defrag` command to copy. A healthy follower names its leader.
+
+### Fixes
+
+- **Kubernetes view:** API servers that take about 10 s to list a kind (Secrets on a busy cluster) no longer fail with "deadline has elapsed"; the view allows 30 s, and a timeout reads "no answer within 30s".
+- **Security:** kube 5.2, whose OpenSSL connector trusts only the cluster's CA, not also the system's (RUSTSEC-2026-0600).
+
 ## 0.4.0
 
 Kubernetes across every cluster, an Operations view for drains and reboots that keep running in the background, and Workloads and Containers views rebuilt around what is broken. Everything Kubernetes stays read-only; operations still ask before they act.

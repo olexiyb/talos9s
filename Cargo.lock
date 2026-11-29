@@ -3430,7 +3430,7 @@ dependencies = [
 
 [[package]]
 name = "talos-rs"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "base64 0.23.1",
  "dirs-next",
@@ -3456,7 +3456,7 @@ dependencies = [
 
 [[package]]
 name = "talos9s"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "clap",
  "color-eyre",
@@ -3471,7 +3471,7 @@ dependencies = [
 
 [[package]]
 name = "talos9s-core"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "cel",
  "jiff",
@@ -3484,7 +3484,7 @@ dependencies = [
 
 [[package]]
 name = "talos9s-tui"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "arboard",
  "base64 0.23.1",
