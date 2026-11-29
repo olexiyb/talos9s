@@ -315,8 +315,8 @@ checks:
     expr: object.status.readyInstances == object.spec.instances
 ```
 
-Checks at `after-cordon` and hooks are listed in the plan, not run. Running
-an upgrade is not built yet; see `plans/upgrades.md`.
+Checks at `after-cordon` and hooks are listed in the plan, not run. The
+Upgrade operation in [Operations](#operations) runs the upgrade on a node.
 
 ## Keys
 
