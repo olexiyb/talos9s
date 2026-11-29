@@ -29,6 +29,8 @@ fn regenerate() -> Result<(), Box<dyn std::error::Error>> {
                 "proto/google/rpc/status.proto",
                 "proto/common/common.proto",
                 "proto/machine/machine.proto",
+                "proto/machine/image.proto",
+                "proto/machine/lifecycle.proto",
                 "proto/storage/storage.proto",
                 "proto/time/time.proto",
                 "proto/inspect/inspect.proto",

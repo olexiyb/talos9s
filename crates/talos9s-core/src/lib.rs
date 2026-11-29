@@ -39,6 +39,7 @@ pub mod operations;
 pub mod pod_logs;
 pub mod selection;
 pub mod stats;
+pub mod upgrade;
 pub mod version;
 pub mod workloads;
 

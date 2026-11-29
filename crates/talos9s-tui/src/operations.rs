@@ -1,6 +1,6 @@
 //! Operations: cordon, uncordon, drain, reboot and shutdown, on a node or
-//! node by node over a group, run in the background and recorded
-//! (`.claude/rules/operations.md`).
+//! node by node over a group, and a Talos upgrade of one node, run in the
+//! background and recorded (`.claude/rules/operations.md`).
 //!
 //! The app holds the runs going now in a [`Runs`] registry, one per
 //! talosconfig context; the Operations view starts and cancels them there
@@ -27,6 +27,7 @@ use talos_rs::TalosClient;
 use talos9s_core::operations::{
     Run, RunEnd, RunHeader, RunStatus, file_name, format_end, format_header, format_line, parse_run,
 };
+use talos9s_core::upgrade::plan::{Plan, PlanOptions};
 use talos9s_core::{EtcdQuorum, SafetyStatus};
 use tokio::task::JoinHandle;
 
@@ -40,6 +41,17 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Between nodes of a reboot over a group
 pub const DELAY_BETWEEN_NODES: Duration = Duration::from_secs(30);
+/// The plan an upgrade checks before it touches the node: every read in
+/// it is bounded, this bounds them together
+const PLAN_TIMEOUT: Duration = Duration::from_secs(180);
+/// Pulling the installer image; Image Factory builds a new one on its first
+/// request, which alone takes minutes
+const PULL_TIMEOUT: Duration = Duration::from_secs(900);
+/// Writing the new version to the inactive boot partition
+const WRITE_TIMEOUT: Duration = Duration::from_secs(900);
+/// After the node is Ready again: reading its Talos version. 1.14 answers
+/// `PermissionDenied` for a while after a boot
+const VERIFY_WAIT: Duration = Duration::from_secs(300);
 
 /// What an operation does
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,15 +61,18 @@ pub enum OpKind {
     Drain,
     Reboot,
     Shutdown,
+    /// Talos to another version: write, drain, reboot, verify
+    Upgrade,
 }
 
 impl OpKind {
-    pub const ALL: [OpKind; 5] = [
+    pub const ALL: [OpKind; 6] = [
         OpKind::Cordon,
         OpKind::Uncordon,
         OpKind::Drain,
         OpKind::Reboot,
         OpKind::Shutdown,
+        OpKind::Upgrade,
     ];
 
     pub fn name(self) -> &'static str {
@@ -67,6 +82,7 @@ impl OpKind {
             OpKind::Drain => "Drain",
             OpKind::Reboot => "Reboot",
             OpKind::Shutdown => "Shutdown",
+            OpKind::Upgrade => "Upgrade",
         }
     }
 
@@ -80,23 +96,28 @@ impl OpKind {
             (OpKind::Reboot, false) => "drain, reboot, wait for Ready, uncordon",
             (OpKind::Reboot, true) => "node by node, etcd quorum checked",
             (OpKind::Shutdown, _) => "drain, power off; stays cordoned",
+            (OpKind::Upgrade, _) => "Talos: write, drain, reboot, verify",
         }
     }
 
     /// Offered on a group or cluster: shutting a whole group down at once
-    /// is not something to start from a list
+    /// is not something to start from a list, and an upgrade over several
+    /// nodes is the rolling run (`plans/upgrades.md`, phase 3)
     pub fn on_group(self) -> bool {
-        self != OpKind::Shutdown
+        !matches!(self, OpKind::Shutdown | OpKind::Upgrade)
     }
 
     /// Moves pods: worth the PDB check
     pub fn drains(self) -> bool {
-        matches!(self, OpKind::Drain | OpKind::Reboot | OpKind::Shutdown)
+        matches!(
+            self,
+            OpKind::Drain | OpKind::Reboot | OpKind::Shutdown | OpKind::Upgrade
+        )
     }
 
     /// Takes a node down: worth the etcd quorum check
     pub fn takes_down(self) -> bool {
-        matches!(self, OpKind::Reboot | OpKind::Shutdown)
+        matches!(self, OpKind::Reboot | OpKind::Shutdown | OpKind::Upgrade)
     }
 
     /// The operations offered for one node or a group
@@ -163,7 +184,9 @@ pub fn blocked(kind: OpKind, facts: &NodeFacts) -> Option<&'static str> {
         }
         OpKind::Cordon if cordoned == Some(true) => Some("already cordoned"),
         OpKind::Uncordon if cordoned == Some(false) => Some("not cordoned"),
-        OpKind::Reboot | OpKind::Shutdown if facts.talos == Some(TalosState::Offline) => {
+        OpKind::Reboot | OpKind::Shutdown | OpKind::Upgrade
+            if facts.talos == Some(TalosState::Offline) =>
+        {
             Some("offline: needs the Talos API")
         }
         _ => None,
@@ -337,6 +360,51 @@ pub struct OpRequest {
     pub options: DrainOptions,
     /// Between nodes of a reboot over several nodes
     pub delay: Duration,
+    /// What an `Upgrade` rolls the node to
+    pub upgrade: Option<UpgradeTarget>,
+}
+
+/// What an upgrade rolls a node to, as the dialog's plan decided and the
+/// user confirmed. The run plans again before it touches the node and
+/// stops when the answer differs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpgradeTarget {
+    /// The installer image
+    pub image: String,
+    /// Its Talos version (`v1.14.6`)
+    pub version: String,
+    /// The version typed in the dialog; `None` rolls to the image the
+    /// node's machine config names
+    pub talos: Option<String>,
+    /// talosconfig path (`--config`); the default one when `None`
+    pub talosconfig: Option<String>,
+}
+
+/// The upgrade plan for one node: the cluster-wide checks and that node's.
+/// `talos` swaps the tag of the image its machine config names (reported
+/// as drift); without it the config's image is the target.
+pub async fn upgrade_plan(
+    context: String,
+    talosconfig: Option<String>,
+    node: String,
+    talos: Option<String>,
+) -> Result<Plan, String> {
+    let (config, source) = crate::upgrade::report::load_config(&context, None)
+        .map_err(|e| format!("upgrade config: {e}"))?;
+    let opts = PlanOptions {
+        allow_drift: talos.is_some(),
+        talos,
+        nodes: vec![node],
+        order: Vec::new(),
+    };
+    let request = crate::upgrade::gather::Request {
+        context: &context,
+        talosconfig: talosconfig.as_deref(),
+        config: &config,
+        config_dir: source.path.as_deref().and_then(Path::parent),
+        opts: &opts,
+    };
+    crate::upgrade::gather::plan(&request).await
 }
 
 /// The commands a user would type for `kind` on `node`, as recorded and
@@ -346,6 +414,8 @@ pub fn commands_for(
     kind: OpKind,
     node: &OpNode,
     options: &DrainOptions,
+    // The installer image of an upgrade; a placeholder until the plan names it
+    image: Option<&str>,
 ) -> Vec<String> {
     let h = &node.hostname;
     let mut drain = drain_command(h, options);
@@ -373,8 +443,20 @@ pub fn commands_for(
             c
         }
         OpKind::Shutdown => vec![drain, format!("talosctl -n {} shutdown", node.address)],
+        OpKind::Upgrade => vec![
+            upgrade_command(&node.address, image.unwrap_or("<image>")),
+            drain,
+            format!("talosctl -n {} reboot", node.address),
+            format!("kubectl uncordon {h}"),
+        ],
     };
     commands.iter().map(|c| with_context(context, c)).collect()
+}
+
+/// Pull and write, as `talosctl` does them in one command; the drain and
+/// the reboot are separate steps here, so its own are off
+fn upgrade_command(address: &str, image: &str) -> String {
+    format!("talosctl -n {address} upgrade --image {image} --no-reboot")
 }
 
 /// `kubectl cordon lab1` as `kubectl --context lab cordon lab1`: the same
@@ -665,7 +747,15 @@ pub fn start(
         commands: request
             .nodes
             .iter()
-            .flat_map(|n| commands_for(&request.context, request.kind, n, &request.options))
+            .flat_map(|n| {
+                commands_for(
+                    &request.context,
+                    request.kind,
+                    n,
+                    &request.options,
+                    request.upgrade.as_ref().map(|u| u.image.as_str()),
+                )
+            })
             .collect(),
         started: Utc::now(),
     };
@@ -908,9 +998,9 @@ enum Step {
     Cancelled(String),
 }
 
-/// One node: the steps of `request.kind`. A failure after cordoning
-/// uncordons what this run cordoned, so a stopped run leaves the node as it
-/// found it.
+/// One node. An upgrade first checks the plan, pulls the image and writes
+/// the new version (none of which disturbs the node), then goes down as a
+/// reboot does.
 async fn run_node(
     request: &OpRequest,
     node: &OpNode,
@@ -919,8 +1009,301 @@ async fn run_node(
     rec: &Recorder,
     cancel: &AtomicBool,
 ) -> Result<Step, String> {
+    if request.kind != OpKind::Upgrade {
+        return take_down(request, node, k8s, talos, rec, cancel, None).await;
+    }
+    let Some(target) = &request.upgrade else {
+        return Err("no upgrade target".to_string());
+    };
+    let before = match write_upgrade(request, node, target, talos, rec, cancel).await? {
+        Written::Cancelled(msg) => return Ok(Step::Cancelled(msg)),
+        Written::Done { before } => before,
+    };
+    // Written but not rebooted, the new version waits on the other boot
+    // partition: a stop here must say so, or the next reboot is a surprise
+    let rebooted = AtomicBool::new(false);
+    let staged = |why: String| {
+        if rebooted.load(Ordering::Relaxed) {
+            why
+        } else {
+            format!(
+                "{why}. {} is written to {} and boots at its next reboot; until then it runs {before}",
+                target.version, node.hostname
+            )
+        }
+    };
+    match take_down(
+        request,
+        node,
+        k8s,
+        talos,
+        rec,
+        cancel,
+        Some((target, &rebooted)),
+    )
+    .await
+    {
+        Ok(Step::Cancelled(msg)) => Ok(Step::Cancelled(staged(msg))),
+        Ok(done) => Ok(done),
+        Err(e) => Err(staged(e)),
+    }
+}
+
+enum Written {
+    /// The new version is on the inactive partition; the node ran `before`
+    Done { before: String },
+    /// Stopped before the write: nothing changed
+    Cancelled(String),
+}
+
+/// An upgrade's steps before the node goes down: the plan (every check
+/// must pass on fresh state), the image pull and the write. A failure in
+/// any of them leaves the node as it was.
+async fn write_upgrade(
+    request: &OpRequest,
+    node: &OpNode,
+    target: &UpgradeTarget,
+    talos: &TalosClient,
+    rec: &Recorder,
+    cancel: &AtomicBool,
+) -> Result<Written, String> {
+    let h = &node.hostname;
+    rec.line("# plan: every check must pass before the node is touched");
+    let plan = tokio::time::timeout(
+        PLAN_TIMEOUT,
+        upgrade_plan(
+            request.context.clone(),
+            target.talosconfig.clone(),
+            h.clone(),
+            target.talos.clone(),
+        ),
+    )
+    .await
+    .map_err(|_| format!("no plan in {}s", PLAN_TIMEOUT.as_secs()))??;
+    let now = plan.node_target(h)?;
+    if now.image != target.image {
+        return Err(format!(
+            "the plan changed since it was confirmed: it now rolls {h} to {}, not {}; start again",
+            now.image, target.image
+        ));
+    }
+    let before = now.running.unwrap_or_else(|| "its version".to_string());
+    rec.line(&format!(
+        "plan ready: {} checks pass; {h} {before} → {}",
+        plan.counts.pass, target.version
+    ));
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(Written::Cancelled(
+            "cancelled before the write; nothing changed".to_string(),
+        ));
+    }
+
+    let client = talos.with_node(&node.address);
+    shell(rec, &upgrade_command(&node.address, &target.image));
+    rec.line("pulling the installer image (the node keeps running)");
+    let r = rec.clone();
+    let mut layers: HashMap<String, talos_rs::PullStatus> = HashMap::new();
+    let pulled = tokio::time::timeout(
+        PULL_TIMEOUT,
+        client.image_pull(&target.image, move |p| {
+            // One line per layer and state; byte counts would flood the file
+            if layers.insert(p.layer.clone(), p.status) != Some(p.status)
+                && let Some(text) = pull_line(&p)
+            {
+                r.line(&text);
+            }
+        }),
+    )
+    .await;
+    match pulled {
+        Ok(Ok(_)) => rec.line("image pulled"),
+        Ok(Err(e)) => return Err(format!("pulling {}: {e}; nothing changed", target.image)),
+        Err(_) => {
+            return Err(format!(
+                "pulling {} took over {}m; nothing changed",
+                target.image,
+                PULL_TIMEOUT.as_secs() / 60
+            ));
+        }
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(Written::Cancelled(
+            "cancelled before the write; the image is pulled, nothing else changed".to_string(),
+        ));
+    }
+
+    rec.line(&format!(
+        "writing {} to the inactive boot partition",
+        target.version
+    ));
+    let r = rec.clone();
+    let written = tokio::time::timeout(
+        WRITE_TIMEOUT,
+        client.lifecycle_upgrade(&target.image, move |text| {
+            for line in text.lines() {
+                // The installer's own output: from the node, so no escape codes
+                let line = talos9s_core::logparse::strip_ansi(line);
+                let line: String = line.chars().filter(|c| !c.is_control()).collect();
+                if !line.trim().is_empty() {
+                    r.line(&format!("installer: {}", line.trim()));
+                }
+            }
+        }),
+    )
+    .await;
+    match written {
+        Ok(Ok(0)) => {}
+        Ok(Ok(code)) => {
+            return Err(format!(
+                "the installer failed with exit code {code}{}; {h} keeps running {before}",
+                exit_code_meaning(code)
+            ));
+        }
+        Ok(Err(e)) => return Err(format!("writing the upgrade: {e}")),
+        Err(_) => {
+            return Err(format!(
+                "writing the upgrade took over {}m",
+                WRITE_TIMEOUT.as_secs() / 60
+            ));
+        }
+    }
+    rec.line(&format!(
+        "{} written; it boots at the next reboot",
+        target.version
+    ));
+    audit_success(
+        "UPGRADE-WRITE",
+        h,
+        &format!("{before} -> {} ({})", target.version, target.image),
+    );
+    Ok(Written::Done { before })
+}
+
+/// A pull update as a line; none for the byte counts in between
+fn pull_line(p: &talos_rs::PullProgress) -> Option<String> {
+    use talos_rs::PullStatus;
+    let what = match p.status {
+        PullStatus::Downloading => "downloading",
+        PullStatus::Downloaded => "downloaded",
+        PullStatus::Extracting => "extracting",
+        PullStatus::Extracted => "extracted",
+        PullStatus::AlreadyExists => "already there",
+        PullStatus::Unknown => return None,
+    };
+    // `sha256:0123…`: the first characters of the digest tell layers apart
+    let id = p.layer.rsplit(':').next().unwrap_or(&p.layer);
+    let id: String = id.chars().take(12).collect();
+    Some(format!("layer {id}: {what}"))
+}
+
+/// What the installer's exit code stands for (Talos machinery's `Exit*`
+/// constants), as ` (I/O error)`; empty for a code it doesn't name
+fn exit_code_meaning(code: i32) -> &'static str {
+    match code {
+        2 => " (invalid input)",
+        3 => " (unsupported operation)",
+        4 => " (environment error)",
+        5 => " (dependency error)",
+        6 => " (I/O error)",
+        7 => " (installation error)",
+        _ => "",
+    }
+}
+
+/// Whether the node came back on the version it was upgraded to. The old
+/// version again means Talos booted the previous partition: it does that
+/// by itself when the new one fails to boot.
+fn version_verdict(got: &str, target: &str, address: &str) -> Result<(), String> {
+    let bare = |v: &str| v.trim().trim_start_matches('v').to_string();
+    if bare(got) == bare(target) {
+        return Ok(());
+    }
+    Err(format!(
+        "came back on {got}, not {target}: Talos booted the version it ran before. \
+         The reason is in its kernel log (talosctl -n {address} dmesg)"
+    ))
+}
+
+/// After the reboot: the node runs the target version and, on the control
+/// plane, every etcd member is healthy again
+async fn verify_upgrade(
+    talos: &TalosClient,
+    node: &OpNode,
+    target: &UpgradeTarget,
+    rec: &Recorder,
+) -> Result<(), String> {
+    let client = talos.with_node(&node.address);
+    shell(rec, &format!("talosctl -n {} version", node.address));
+    let start = std::time::Instant::now();
+    loop {
+        // An error here is the node still starting, up to the deadline
+        let why = match tokio::time::timeout(REQUEST_TIMEOUT, client.version()).await {
+            Ok(Ok(versions)) => match versions.first() {
+                Some(v) => {
+                    version_verdict(&v.version, &target.version, &node.address)?;
+                    rec.line(&format!("runs Talos {}", v.version));
+                    break;
+                }
+                None => "no version in the answer".to_string(),
+            },
+            Ok(Err(e)) => e.to_string(),
+            Err(_) => format!("no answer in {}s", REQUEST_TIMEOUT.as_secs()),
+        };
+        if start.elapsed() >= VERIFY_WAIT {
+            return Err(format!(
+                "couldn't read its Talos version in {}m: {why}",
+                VERIFY_WAIT.as_secs() / 60
+            ));
+        }
+        rec.line(&format!("waiting for the Talos API: {why}"));
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+    if !node.is_controlplane {
+        return Ok(());
+    }
+    shell(rec, &format!("talosctl -n {} etcd status", node.address));
+    let start = std::time::Instant::now();
+    loop {
+        let why = match fetch_etcd_info(talos, &node.address).await {
+            Some(e) if !e.is_member => "it isn't an etcd member yet".to_string(),
+            Some(e) if e.healthy_members == Some(e.total_members) => {
+                rec.line(&format!("etcd: {0}/{0} members healthy", e.total_members));
+                return Ok(());
+            }
+            Some(e) => format!(
+                "{}/{} members healthy",
+                e.healthy_members
+                    .map_or_else(|| "?".to_string(), |h| h.to_string()),
+                e.total_members
+            ),
+            None => "etcd unreadable".to_string(),
+        };
+        if start.elapsed() >= ETCD_SAFE_WAIT {
+            return Err(format!("etcd didn't settle: {why}"));
+        }
+        rec.line(&format!("waiting for etcd: {why}"));
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+}
+
+/// Drain, reboot or shutdown one node: the steps of `request.kind`. A
+/// failure after cordoning uncordons what this run cordoned, so a stopped
+/// run leaves the node as it found it. For an upgrade (`upgrade`, with the
+/// flag it sets once the reboot is sent) the reboot always waits for the
+/// node and checks the version it comes back on.
+async fn take_down(
+    request: &OpRequest,
+    node: &OpNode,
+    k8s: &Client,
+    talos: &TalosClient,
+    rec: &Recorder,
+    cancel: &AtomicBool,
+    upgrade: Option<(&UpgradeTarget, &AtomicBool)>,
+) -> Result<Step, String> {
     let h = &node.hostname;
     let options = &request.options;
+    // An unverified upgrade isn't one: it always waits for the node
+    let wait_ready = options.wait_for_node_ready || upgrade.is_some();
     match request.kind {
         OpKind::Cordon => {
             shell(rec, &format!("kubectl cordon {h}"));
@@ -934,7 +1317,7 @@ async fn run_node(
                 .await
                 .map(|()| Step::Done("uncordoned".into()));
         }
-        OpKind::Drain | OpKind::Reboot | OpKind::Shutdown => {}
+        OpKind::Drain | OpKind::Reboot | OpKind::Shutdown | OpKind::Upgrade => {}
     }
 
     // Taking a node down must leave etcd its quorum; before each node, so a
@@ -1017,12 +1400,22 @@ async fn run_node(
 
     let shutdown = request.kind == OpKind::Shutdown;
     // Read before the request, so the wait can tell the new boot from the old
-    let boot_before = if shutdown || !options.wait_for_node_ready {
+    let boot_before = if shutdown || !wait_ready {
         None
     } else {
         get_node_boot_id(k8s, h).await
     };
     let client = talos.with_node(&node.address);
+    // An etcd leader hands leadership over first, so the members left don't
+    // wait for an election timeout. Best effort: the reboot goes on anyway
+    if upgrade.is_some() && node.is_controlplane {
+        match tokio::time::timeout(REQUEST_TIMEOUT, client.etcd_forfeit_leadership()).await {
+            Ok(Ok(Some(member))) => rec.line(&format!("etcd: leadership handed over ({member})")),
+            Ok(Ok(None)) => {}
+            Ok(Err(e)) => rec.line(&format!("etcd: leadership not handed over ({e})")),
+            Err(_) => rec.line("etcd: leadership not handed over (no answer)"),
+        }
+    }
     shell(
         rec,
         &format!(
@@ -1050,13 +1443,17 @@ async fn run_node(
         let what = if shutdown { "shutdown" } else { "reboot" };
         return Err(undo_cordon(k8s, h, rec, was_cordoned, format!("{what} failed: {why}")).await);
     }
+    if let Some((target, rebooted)) = upgrade {
+        rebooted.store(true, Ordering::Relaxed);
+        audit_success("UPGRADE-REBOOT", h, &format!("into {}", target.version));
+    }
     // Talos uncordons on boot only a node it cordoned itself
     if shutdown {
         return Ok(Step::Done(format!(
             "shutdown sent; stays cordoned: after powering it on, kubectl uncordon {h}"
         )));
     }
-    if !options.wait_for_node_ready {
+    if !wait_ready {
         return Ok(Step::Done("reboot sent (not waiting for Ready)".into()));
     }
     shell(
@@ -1087,18 +1484,26 @@ async fn run_node(
         }
         Err(e) => return Err(format!("checking whether it is Ready: {e}")),
     };
+    let did = match upgrade {
+        Some((target, _)) => {
+            // A node that didn't take the upgrade stays cordoned for a look
+            verify_upgrade(talos, node, target, rec)
+                .await
+                .map_err(|e| format!("{e}; {h} stays cordoned"))?;
+            format!("upgraded to {} in {took}s", target.version)
+        }
+        None => format!("rebooted in {took}s"),
+    };
     if !options.uncordon_after_reboot {
-        return Ok(Step::Done(format!("rebooted in {took}s; stays cordoned")));
+        return Ok(Step::Done(format!("{did}; stays cordoned")));
     }
     if was_cordoned {
-        return Ok(Step::Done(format!(
-            "rebooted in {took}s; stays cordoned, as before"
-        )));
+        return Ok(Step::Done(format!("{did}; stays cordoned, as before")));
     }
     shell(rec, &format!("kubectl uncordon {h}"));
     match set_schedulable(k8s, h, true).await {
-        Ok(()) => Ok(Step::Done(format!("rebooted in {took}s, uncordoned"))),
-        Err(e) => Err(format!("rebooted in {took}s, but uncordon failed: {e}")),
+        Ok(()) => Ok(Step::Done(format!("{did}, uncordoned"))),
+        Err(e) => Err(format!("{did}, but uncordon failed: {e}")),
     }
 }
 
@@ -1342,7 +1747,7 @@ mod tests {
         let n = node("lab2", true);
         let options = DrainOptions::default();
         assert_eq!(
-            commands_for("lab", OpKind::Reboot, &n, &options),
+            commands_for("lab", OpKind::Reboot, &n, &options, None),
             [
                 "kubectl --context lab drain lab2 --ignore-daemonsets --delete-emptydir-data --timeout=5m",
                 "talosctl --context lab -n 10.0.0.4 reboot",
@@ -1350,7 +1755,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            commands_for("lab", OpKind::Cordon, &n, &options),
+            commands_for("lab", OpKind::Cordon, &n, &options, None),
             ["kubectl --context lab cordon lab2"]
         );
         let options = DrainOptions {
@@ -1362,7 +1767,7 @@ mod tests {
             ..DrainOptions::default()
         };
         assert_eq!(
-            commands_for("lab", OpKind::Shutdown, &n, &options),
+            commands_for("lab", OpKind::Shutdown, &n, &options, None),
             [
                 "kubectl --context lab drain lab2 --force --grace-period=5 --timeout=90s",
                 "talosctl --context lab -n 10.0.0.4 shutdown"
@@ -1370,12 +1775,67 @@ mod tests {
         );
     }
 
-    /// Shutdown is offered for one node only
+    /// Shutdown and Upgrade are offered for one node only
     #[test]
     fn group_operations() {
         assert!(OpKind::offered(false).contains(&OpKind::Shutdown));
+        assert!(OpKind::offered(false).contains(&OpKind::Upgrade));
         assert!(!OpKind::offered(true).contains(&OpKind::Shutdown));
+        assert!(!OpKind::offered(true).contains(&OpKind::Upgrade));
         assert_eq!(OpKind::offered(true).len(), 4);
+    }
+
+    /// An upgrade's commands name the image; it needs the Talos API
+    #[test]
+    fn upgrade_commands_and_limits() {
+        let n = node("lab2", true);
+        let image = "factory.talos.dev/metal-installer/abc:v1.14.6";
+        assert_eq!(
+            commands_for(
+                "lab",
+                OpKind::Upgrade,
+                &n,
+                &DrainOptions::default(),
+                Some(image)
+            ),
+            [
+                "talosctl --context lab -n 10.0.0.4 upgrade --image factory.talos.dev/metal-installer/abc:v1.14.6 --no-reboot",
+                "kubectl --context lab drain lab2 --ignore-daemonsets --delete-emptydir-data --timeout=5m",
+                "talosctl --context lab -n 10.0.0.4 reboot",
+                "kubectl --context lab uncordon lab2",
+            ]
+        );
+        let offline = NodeFacts {
+            talos: Some(TalosState::Offline),
+            ..NodeFacts::default()
+        };
+        assert!(blocked(OpKind::Upgrade, &offline).is_some());
+        assert!(OpKind::Upgrade.drains() && OpKind::Upgrade.takes_down());
+    }
+
+    /// The node is upgraded only when it reports the target; the old
+    /// version again is a rollback, said as one
+    #[test]
+    fn version_after_the_reboot() {
+        assert!(version_verdict("v1.14.6", "v1.14.6", "10.0.0.4").is_ok());
+        assert!(version_verdict("1.14.6", "v1.14.6", "10.0.0.4").is_ok());
+        let why = version_verdict("v1.14.5", "v1.14.6", "10.0.0.4").unwrap_err();
+        assert!(why.contains("came back on v1.14.5, not v1.14.6"), "{why}");
+        assert!(why.contains("talosctl -n 10.0.0.4 dmesg"), "{why}");
+    }
+
+    /// Pull updates become one short line each; exit codes get their name
+    #[test]
+    fn pull_and_exit_code_text() {
+        let p = talos_rs::PullProgress {
+            layer: "sha256:0123456789abcdef0123".into(),
+            status: talos_rs::PullStatus::Extracted,
+            offset: 0,
+            total: 0,
+        };
+        assert_eq!(pull_line(&p).unwrap(), "layer 0123456789ab: extracted");
+        assert_eq!(exit_code_meaning(6), " (I/O error)");
+        assert_eq!(exit_code_meaning(42), "");
     }
 
     /// One run per context; the header says what runs; a file is private

@@ -300,12 +300,36 @@ impl ClusterComponent {
                 .width
                 .saturating_sub(to_u16(active_name.chars().count()).saturating_add(3));
             let used = to_u16(Line::from(header_spans.clone()).width());
-            let long = format!("· {newer} available ");
-            let short = format!("↑{newer} ");
+            // The version ends in a space, a cluster's status doesn't
+            let gap = if self.clusters.iter().any(|c| c.loading || !c.connected) {
+                "  "
+            } else {
+                ""
+            };
+            let long = format!("{gap}· {newer} available ");
+            let short = format!("{gap}↑{newer} ");
             let style = Style::default().fg(Color::Green);
-            if used.saturating_add(to_u16(long.chars().count())) <= room {
+            // The key that installs it, when this install can
+            let key = self.can_self_update.then(|| {
+                [
+                    Span::styled("<U>", crate::ui_ext::KEY),
+                    Span::styled(" update ", Style::default().dim()),
+                ]
+            });
+            let key_width = key
+                .as_ref()
+                .map_or(0, |k| to_u16(Line::from(k.to_vec()).width()));
+            let fits = |text: &str, extra: u16| {
+                used.saturating_add(to_u16(text.chars().count()))
+                    .saturating_add(extra)
+                    <= room
+            };
+            if fits(&long, key_width) {
                 header_spans.push(Span::styled(long, style));
-            } else if used.saturating_add(to_u16(short.chars().count())) <= room {
+                header_spans.extend(key.into_iter().flatten());
+            } else if fits(&long, 0) {
+                header_spans.push(Span::styled(long, style));
+            } else if fits(&short, 0) {
                 header_spans.push(Span::styled(short, style));
             }
         }

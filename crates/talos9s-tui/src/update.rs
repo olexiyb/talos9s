@@ -5,9 +5,15 @@
 //! only connection talos9s makes outside the
 //! clusters; `--no-update-check`, `TALOS9S_NO_UPDATE_CHECK` or the common
 //! `DO_NOT_TRACK=1` turn it off.
+//!
+//! `U` in the tree installs it: the release installers put an updater
+//! (`talos9s-update`) next to the binary, and talos9s runs that and starts
+//! again. Builds from source or Nix have no updater, so they only show the
+//! notice.
 
 use http_body_util::{BodyExt, Empty};
 use hyper::body::Bytes;
+use std::path::PathBuf;
 use std::time::Duration;
 
 /// The running version
@@ -75,3 +81,90 @@ async fn request() -> Result<String, String> {
 }
 
 pub use talos9s_core::version::is_newer;
+
+/// The updater the release installers put next to the binary
+const UPDATER: &str = "talos9s-update";
+
+/// What a self-update needs: the updater, and this binary's path to start
+/// again from
+#[derive(Debug, Clone, PartialEq)]
+pub struct SelfUpdate {
+    /// Read before the update: once the file is replaced, Linux reports the
+    /// running binary's path as deleted
+    pub exe: PathBuf,
+    pub updater: PathBuf,
+}
+
+impl SelfUpdate {
+    /// The updater next to this binary, or none (a build from source, Nix)
+    pub fn find() -> Option<Self> {
+        let exe = std::env::current_exe().ok()?;
+        Self::next_to(exe)
+    }
+
+    fn next_to(exe: PathBuf) -> Option<Self> {
+        let updater = exe
+            .parent()?
+            .join(format!("{UPDATER}{}", std::env::consts::EXE_SUFFIX));
+        updater.is_file().then_some(Self { exe, updater })
+    }
+
+    /// Run the updater on the terminal (it reports what it downloads and
+    /// installs there) and wait for it
+    pub fn install(&self) -> Result<(), String> {
+        match std::process::Command::new(&self.updater).status() {
+            Ok(status) if status.success() => Ok(()),
+            Ok(status) => Err(format!("{UPDATER} exited with {status}")),
+            Err(e) => Err(format!("couldn't run {}: {e}", self.updater.display())),
+        }
+    }
+
+    /// Replace this process with the binary now installed, with the same
+    /// arguments. Returns only when that failed (or where a process can't
+    /// be replaced), with the reason.
+    pub fn restart(&self) -> String {
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            std::process::Command::new(&self.exe)
+                .args(std::env::args_os().skip(1))
+                .exec()
+                .to_string()
+        }
+        #[cfg(not(unix))]
+        {
+            "start talos9s again to run it".to_string()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The key shows only for installs that came with the updater
+    #[test]
+    fn finds_the_updater_only_next_to_the_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("talos9s");
+        assert_eq!(SelfUpdate::next_to(exe.clone()), None);
+        let updater = dir
+            .path()
+            .join(format!("{UPDATER}{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(&updater, "").unwrap();
+        assert_eq!(
+            SelfUpdate::next_to(exe.clone()),
+            Some(SelfUpdate { exe, updater })
+        );
+    }
+
+    #[test]
+    fn a_failing_updater_says_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let update = SelfUpdate {
+            exe: dir.path().join("talos9s"),
+            updater: dir.path().join("missing"),
+        };
+        assert!(update.install().unwrap_err().contains("couldn't run"));
+    }
+}

@@ -73,6 +73,11 @@ powershell -ExecutionPolicy Bypass -c "irm https://github.com/olexiyb/talos9s/re
 
 Or download an archive from [Releases](https://github.com/olexiyb/talos9s/releases).
 
+The installers also put `talos9s-update` next to the binary. When a newer
+release is out the top line says so: `U` in the tree asks, runs the updater
+and starts the new version on the view you were in (or run `talos9s-update`
+yourself). Builds from source or Nix show the notice without the key.
+
 From source (needs Rust 1.95 or newer; `rustup update` gets it):
 
 ```bash
@@ -178,6 +183,7 @@ warning listed once with its nodes.
 | GitOps | Flux Kustomizations, HelmReleases and sources and Argo CD Applications across clusters, worst first: health and sync (out of sync counts as degraded, suspended is called out), the applied revision and the source (repo, path or chart, target revision) |
 | Lifecycle | Talos and Kubernetes versions across nodes; a saved config that differs from the one in effect is flagged "staged, reboot" |
 | Security | Certificate expiry, encryption status |
+| Upgrade | Whether the cluster can roll to its next Talos version now, and if not, why: each node's configured installer image, the upgrade path and Kubernetes support, whether the image exists and keeps the node's extensions (an image that drops one fails), tuppr and other upgrades in progress, nodes Ready, etcd members and quorum without each node, PodDisruptionBudgets, DRBD (no resync, no StandAlone link, no out-of-sync bits toward a Primary), LINSTOR, ZFS LocalPV and CloudNativePG; plus your own checks from an upgrade config. Reads only, changes nothing; `r` plans again, `y` copies the headless command |
 
 **Volumes** compares LINSTOR's view with each node's kernel and flags what
 LINSTOR alone doesn't show:
@@ -205,9 +211,10 @@ node and stops at the first failure.
 | Drain | Cordon and evict pods, respecting PodDisruptionBudgets; stays cordoned |
 | Reboot | Drain, reboot, wait for Ready with a new boot ID, uncordon; on a group, one node at a time with etcd quorum checked before each control plane node |
 | Shutdown | Drain, power off; stays cordoned until you uncordon it (one node only) |
+| Upgrade | Talos to another version (one node only): check the upgrade plan, pull the installer image, write it, drain, reboot, check the version it comes back on, uncordon |
 
 - **Starting:** pick the operation: `o` (or `Enter` or a click on it)
-  opens the drop list, `1`-`5` pick one directly; the cursor then moves to
+  opens the drop list, `1`-`6` pick one directly; the cursor then moves to
   the nodes. Check them with `Space` or a click (on a group none is checked,
   "all nodes" checks every one; a single node is checked already). `Enter` opens
   the confirmation: the checked nodes, the equivalent `kubectl`/`talosctl`
@@ -241,8 +248,23 @@ node and stops at the first failure.
   option doesn't allow (a DaemonSet pod, one no controller recreates, one
   with emptyDir data) stops the drain before the node is cordoned. The
   choice is kept per cluster, except Force, which starts off every time.
-- A node cordoned before a Drain, Reboot or Shutdown stays cordoned: a run
-  uncordons only what it cordoned itself.
+- **Upgrade** (Talos 1.13 and later): the confirmation shows the installer
+  image the node rolls to, the versions, and the [upgrade plan](#upgrade-plan)
+  for that node. The target is the image the node's machine config names;
+  `t` types another version instead (the tag is swapped, the schematic
+  stays, and the dialog says the machine config still names the old one).
+  `y` starts only when every check of the plan passes: a failed or unknown
+  check is listed and stops it. The run plans again, pulls the image and
+  writes the new version to the inactive boot partition, none of which
+  disturbs the node; then it drains with the options above, an etcd leader
+  hands leadership over, the node reboots, and it counts as upgraded when
+  it is Ready, reports the target version and, on the control plane, every
+  etcd member is healthy. A node that comes back on its old version (Talos
+  boots the previous one when the new one fails) or doesn't settle stays
+  cordoned, with the reason. A run stopped after the write says the new
+  version boots at the node's next reboot.
+- A node cordoned before a Drain, Reboot, Shutdown or Upgrade stays
+  cordoned: a run uncordons only what it cordoned itself.
 - **Runs in the background:** switch views or nodes freely; the header shows
   the run and its step on every view. One run at a time per cluster context.
   `x` cancels after the current step (a failed or cancelled node is uncordoned
@@ -255,6 +277,46 @@ node and stops at the first failure.
   (search, wrap, `V`/`y` lines, `v` viewer), `y` copies its commands.
 
 Every step also goes to the audit log.
+
+### Upgrade plan
+
+`talos9s upgrade plan` makes the same plan as the Upgrade view (`u`)
+without starting the TUI, for a terminal or a CI job. It reads every node and
+the cluster and changes nothing.
+
+```bash
+talos9s --context prod upgrade plan                     # target: the version the configs name
+talos9s --context prod upgrade plan --talos v1.14.6 --allow-drift
+talos9s --context prod upgrade plan --nodes prod-w1,prod-w2 --order prod-w2 --output json
+```
+
+Each check passes, fails or is unknown (a node or source that couldn't be
+read): unknown stops the plan too, but is never shown as a failure. A source
+that isn't installed (no LINSTOR, CloudNativePG or tuppr) passes. The exit code says
+the outcome: 0 ready, 1 a check failed, 2 only unknowns, 3 no plan could be
+made. Nodes roll workers first, then the control plane with the etcd leader
+last, unless `--order` or the config says otherwise.
+
+An upgrade config (`--upgrade-config`, default
+`~/.talos9s/upgrades/<context>.yaml`, optional) sets the node selector and
+order, turns built-in checks off (`disable: [zfs]`) and adds checks on any
+Kubernetes object as CEL expressions, with `podsReady` and `noPodsOnNode`
+shorthands:
+
+```yaml
+nodes:
+  selector: example.com/provider=bare-metal
+  order: [prod-w4, prod-w1]
+checks:
+  - name: cnpg-ready
+    when: [pre-node, settle]
+    apiVersion: postgresql.cnpg.io/v1
+    kind: Cluster
+    expr: object.status.readyInstances == object.spec.instances
+```
+
+Checks at `after-cordon` and hooks are listed in the plan, not run. Running
+an upgrade is not built yet; see `plans/upgrades.md`.
 
 ## Keys
 
@@ -272,10 +334,11 @@ mouse do the same):
 | `p` | Processes | Processes |
 | `C` | Containers | Containers of every node |
 | `m` / `x` | Machine config / extensions | |
-| `o` | Operations: cordon, uncordon, drain, reboot, shutdown; run history | Same, node by node (no shutdown) |
+| `o` | Operations: cordon, uncordon, drain, reboot, shutdown, upgrade; run history | Same, node by node (no shutdown or upgrade) |
 | `v` / `w` | Volumes / workloads on this node | Volumes / workloads on those nodes |
 | `i` / `g` | Kubernetes / GitOps across every cluster | same |
 | `e` `b` `c` | etcd, lifecycle (boot and upgrades), security (cluster-wide) | same |
+| `u` | Upgrade plan of the cluster (reads only) | same |
 
 Everywhere:
 
@@ -289,6 +352,9 @@ Everywhere:
   among them, never pass `Esc`). `Tab` / `Shift+Tab` cycle Nodes → menu → view.
 - `q` in a view returns to the Dashboard; there it asks before quitting
   (`y`). `Ctrl+C` quits at once, unless an operation runs (then twice).
+- `U` in the tree, shown on the top line when a newer talos9s is released
+  and the install came with its updater: asks (`y`), updates and restarts.
+  Not while an operation runs.
 - `/` filter or search, `r` refresh, `a` auto-refresh, `A` show all (or issues
   only), `0` all levels, services or nodes in logs, `y` copy, `Space` fold.
   The same letter means the same thing in every view; uppercase in the tree
@@ -325,7 +391,8 @@ node, so it is careful about what it changes:
   Kubernetes namespace needs Talos API rights.
 - **One connection besides your clusters:** at start (at most once an hour)
   and once a day while running, it asks GitHub for the latest talos9s
-  release, to show "0.4.0 available" on the top line. `--no-update-check`, `TALOS9S_NO_UPDATE_CHECK=1` or
+  release, to show "0.4.0 available" on the top line. Updating with `U`
+  downloads that release from GitHub. `--no-update-check`, `TALOS9S_NO_UPDATE_CHECK=1` or
   `DO_NOT_TRACK=1` turns it off.
 
 ## How it works

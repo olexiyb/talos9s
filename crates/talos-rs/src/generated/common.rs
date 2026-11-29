@@ -51,6 +51,16 @@ pub struct EmptyResponse {
     pub messages: ::prost::alloc::vec::Vec<Empty>,
 }
 #[allow(clippy::all)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ContainerdInstance {
+    /// Containerd instance to use.
+    #[prost(enumeration = "ContainerDriver", tag = "1")]
+    pub driver: i32,
+    /// Containerd namespace to use.
+    #[prost(enumeration = "ContainerdNamespace", tag = "2")]
+    pub namespace: i32,
+}
+#[allow(clippy::all)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct Url {
     #[prost(string, tag = "1")]
@@ -162,6 +172,8 @@ pub enum ContainerdNamespace {
     NsUnknown = 0,
     NsSystem = 1,
     NsCri = 2,
+    /// NS_TALOSCONTAINERS is the namespace for containers declared via a ContainerConfig document.
+    NsTaloscontainers = 3,
 }
 impl ContainerdNamespace {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -173,6 +185,7 @@ impl ContainerdNamespace {
             Self::NsUnknown => "NS_UNKNOWN",
             Self::NsSystem => "NS_SYSTEM",
             Self::NsCri => "NS_CRI",
+            Self::NsTaloscontainers => "NS_TALOSCONTAINERS",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -181,6 +194,7 @@ impl ContainerdNamespace {
             "NS_UNKNOWN" => Some(Self::NsUnknown),
             "NS_SYSTEM" => Some(Self::NsSystem),
             "NS_CRI" => Some(Self::NsCri),
+            "NS_TALOSCONTAINERS" => Some(Self::NsTaloscontainers),
             _ => None,
         }
     }

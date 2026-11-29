@@ -111,6 +111,7 @@ pub enum NavMenuItem {
     Config,
     Extensions,
     Operations,
+    Upgrade,
 }
 
 impl NavMenuItem {
@@ -153,11 +154,12 @@ impl NavMenuItem {
                 NavMenuItem::Lifecycle,
                 NavMenuItem::Certs,
                 NavMenuItem::Operations,
+                NavMenuItem::Upgrade,
             ],
         ),
     ];
 
-    pub const ALL: [NavMenuItem; 19] = [
+    pub const ALL: [NavMenuItem; 20] = [
         NavMenuItem::Dashboard,
         NavMenuItem::Diagnostics,
         NavMenuItem::Logs,
@@ -177,6 +179,7 @@ impl NavMenuItem {
         NavMenuItem::Lifecycle,
         NavMenuItem::Certs,
         NavMenuItem::Operations,
+        NavMenuItem::Upgrade,
     ];
 
     /// Rows the menu takes: the separator, a heading per section, the entries
@@ -233,6 +236,7 @@ impl NavMenuItem {
             NavMenuItem::Config => "Machine config",
             NavMenuItem::Extensions => "Extensions",
             NavMenuItem::Operations => "Operations",
+            NavMenuItem::Upgrade => "Upgrade",
         }
     }
 
@@ -257,6 +261,7 @@ impl NavMenuItem {
             NavMenuItem::Config => "m",
             NavMenuItem::Extensions => "x",
             NavMenuItem::Operations => "o",
+            NavMenuItem::Upgrade => "u",
         }
     }
 }
@@ -373,6 +378,8 @@ pub struct ClusterComponent {
     pending_selection: Option<crate::state::Selection>,
     /// A newer talos9s release, for the top line
     newer_version: Option<String>,
+    /// `U` can install it (this install has an updater): the top line says so
+    can_self_update: bool,
     /// The operations running, for the header (`operations::header_status`)
     run_status: Option<String>,
     /// First tree row shown, when the tree is taller than its pane
@@ -443,6 +450,7 @@ impl ClusterComponent {
             view_modal: false,
             pending_selection: None,
             newer_version: None,
+            can_self_update: false,
             run_status: None,
             tree_scroll: 0,
             details_scroll: 0,

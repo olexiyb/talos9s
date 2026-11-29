@@ -56,6 +56,9 @@ Don't use `c` for copy: it's packet capture in the network views.
   lowercase letter was taken; don't add more like that.
 - Keys reserved in the tree, not for menu entries: `q r j k l a Space Z [ ]`
   (checked in `cluster/tests.rs`). Free lowercase letters: `f h u z`.
+- `U` updates talos9s itself (`App::ask_update`): only with a newer release
+  known and the installer's updater next to the binary, always after a
+  question, never while an operation runs. Not for a menu entry.
 - `q` never quits at once: from a view it returns to the Dashboard, in the
   Dashboard's services list it hands the keyboard back, and on the Dashboard
   it asks "Quit talos9s?" (`App::confirm_quit`; `y`/`Enter` quits, any other

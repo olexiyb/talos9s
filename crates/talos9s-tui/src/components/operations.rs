@@ -15,7 +15,7 @@ use crate::components::drain_options::{DrainChoice, Opt, Preview};
 use crate::components::pod_logs::LogPane;
 use crate::operations::{
     ActiveRun, K8sNode, NodeFacts, NodeFactsResult, OpKind, OpNode, OpRequest, Runs, SafetyInfo,
-    TalosState, fetch_node_facts, fetch_safety,
+    TalosState, UpgradeTarget, fetch_node_facts, fetch_safety, upgrade_plan,
 };
 use crate::ui_ext::{KEY, KEY_NO, KEY_YES, Move, RowHits};
 use color_eyre::Result;
@@ -35,6 +35,7 @@ use talos_rs::TalosClient;
 use talos9s_core::SafetyStatus;
 use talos9s_core::operations::{Run, RunStatus, run_rows};
 use talos9s_core::pod_logs::LogSource;
+use talos9s_core::upgrade::plan::{NodeStep, Plan, Verdict};
 use tokio::task::JoinHandle;
 
 /// Read the history again this often while a run goes, else this often
@@ -68,6 +69,24 @@ enum Dialog {
     /// Cancel the run going in this context
     Cancel(String),
 }
+
+/// What the start dialog of an Upgrade knows: the version asked for and
+/// the plan for it. `y` starts only on a plan that lets the node roll.
+#[derive(Default)]
+struct UpgradeChoice {
+    /// The version typed with `t`; none rolls to the image the node's
+    /// machine config names
+    talos: Option<String>,
+    /// The version being typed
+    editing: Option<String>,
+    plan: Option<Result<Plan, String>>,
+    task: Option<JoinHandle<Result<Plan, String>>>,
+    /// Why `y` or a typed version did nothing
+    refused: Option<String>,
+}
+
+/// Failed and unknown checks the upgrade dialog lists before "and N more"
+const UPGRADE_CHECKS_SHOWN: usize = 3;
 
 pub struct OperationsComponent {
     context: String,
@@ -107,6 +126,10 @@ pub struct OperationsComponent {
     dialog: Option<Dialog>,
     /// The drain options the start dialog shows and the run gets
     drain: DrainChoice,
+    /// The target and plan the start dialog of an Upgrade shows
+    upgrade: UpgradeChoice,
+    /// talosconfig path given with `--config`, for the upgrade plan
+    config_path: Option<String>,
     /// Where the dialog's option rows were drawn: the first row's area, for
     /// clicks
     option_rows: Rect,
@@ -166,6 +189,8 @@ impl OperationsComponent {
             this_context: !group,
             dialog: None,
             drain: DrainChoice::default(),
+            upgrade: UpgradeChoice::default(),
+            config_path: None,
             option_rows: Rect::default(),
             impact_scroll: 0,
             safety_auto: true,
@@ -186,6 +211,232 @@ impl OperationsComponent {
 
     pub fn set_error(&mut self, error: String) {
         self.message = Some(error);
+    }
+
+    pub fn set_config_path(&mut self, config_path: Option<String>) {
+        self.config_path = config_path;
+    }
+
+    /// Read the upgrade plan for `node` (again): the cluster-wide checks
+    /// and the node's own, for the version typed or the configured image
+    fn spawn_plan(&mut self, node: String) {
+        if let Some(task) = self.upgrade.task.take() {
+            task.abort();
+        }
+        self.upgrade.refused = None;
+        if self.talos.is_none() {
+            self.upgrade.plan = Some(Err("not connected to the cluster".to_string()));
+            return;
+        }
+        self.upgrade.task = Some(tokio::spawn(upgrade_plan(
+            self.context.clone(),
+            self.config_path.clone(),
+            node,
+            self.upgrade.talos.clone(),
+        )));
+    }
+
+    fn poll_plan(&mut self) {
+        if self
+            .upgrade
+            .task
+            .as_ref()
+            .is_some_and(JoinHandle::is_finished)
+            && let Some(Some(result)) = self.upgrade.task.take().map(crate::task::poll_finished)
+        {
+            self.upgrade.plan = Some(result.unwrap_or_else(|e| Err(e.to_string())));
+        }
+    }
+
+    /// What the upgrade of `node` rolls it to, or why it can't start now
+    fn upgrade_target(&self, node: &str) -> Result<UpgradeTarget, String> {
+        match &self.upgrade.plan {
+            None => Err("the plan is still being read".to_string()),
+            Some(Err(e)) => Err(format!("no plan: {e}")),
+            Some(Ok(plan)) => plan.node_target(node).map(|t| UpgradeTarget {
+                image: t.image,
+                version: t.version,
+                talos: self.upgrade.talos.clone(),
+                talosconfig: self.config_path.clone(),
+            }),
+        }
+    }
+
+    /// The keys only the upgrade dialog has: `t` types a version, `y` is
+    /// refused until the plan lets the node roll. True when the key is done
+    /// with
+    fn handle_upgrade_key(&mut self, key: KeyEvent) -> bool {
+        use crate::ui_ext::{TextEdit, edit_text};
+        let Some(Dialog::Start {
+            kind: OpKind::Upgrade,
+            nodes,
+            ..
+        }) = &self.dialog
+        else {
+            return false;
+        };
+        let Some(node) = nodes.first().map(|n| n.hostname.clone()) else {
+            return false;
+        };
+        if let Some(mut text) = self.upgrade.editing.take() {
+            match edit_text(&mut text, &key) {
+                TextEdit::Submit => match typed_version(&text) {
+                    Ok(version) => {
+                        if version != self.upgrade.talos || self.upgrade.plan.is_none() {
+                            self.upgrade.talos = version;
+                            self.upgrade.plan = None;
+                            self.spawn_plan(node);
+                        }
+                    }
+                    Err(why) => {
+                        self.upgrade.refused = Some(why);
+                        self.upgrade.editing = Some(text);
+                    }
+                },
+                TextEdit::Cancel => {}
+                TextEdit::Changed | TextEdit::Ignored => self.upgrade.editing = Some(text),
+            }
+            return true;
+        }
+        match key.code {
+            KeyCode::Char('t') => {
+                self.upgrade.refused = None;
+                self.upgrade.editing = Some(self.upgrade.talos.clone().unwrap_or_default());
+                true
+            }
+            KeyCode::Char('y' | 'Y') => match self.upgrade_target(&node) {
+                Ok(_) => false,
+                Err(why) => {
+                    self.upgrade.refused = Some(why);
+                    true
+                }
+            },
+            KeyCode::Char('r') => {
+                // The safety checks refresh too: not done with
+                self.spawn_plan(node);
+                false
+            }
+            _ => false,
+        }
+    }
+
+    /// The upgrade dialog's lines over the drain options: the target, the
+    /// versions and what the plan says
+    fn upgrade_lines(&self, node: &OpNode) -> Vec<Line<'static>> {
+        let dim = Style::default().dim();
+        let fg = |c: Color| Style::default().fg(c);
+        let mut lines: Vec<Line<'static>> = Vec::new();
+        let reading = self.upgrade.task.is_some();
+        match &self.upgrade.plan {
+            None => lines.push(Line::from(Span::styled(
+                match &self.upgrade.talos {
+                    Some(v) => format!(" Plan     reading the plan for {v}…"),
+                    None => " Plan     reading the plan…".to_string(),
+                },
+                dim,
+            ))),
+            Some(Err(e)) => lines.push(Line::from(Span::styled(
+                format!(" Plan     no plan: {e}"),
+                fg(Color::Red),
+            ))),
+            Some(Ok(plan)) => {
+                let n = plan.nodes.iter().find(|n| n.name == node.hostname);
+                let image = n.and_then(|n| n.target_image.clone());
+                lines.push(Line::from(vec![
+                    Span::raw(" Target   "),
+                    Span::styled(
+                        image.unwrap_or_else(|| "none".to_string()),
+                        Style::default().bold(),
+                    ),
+                ]));
+                let running = n.and_then(|n| n.running.as_deref()).unwrap_or("?");
+                let target = plan.target.as_deref().unwrap_or("?");
+                let note = if n.is_some_and(|n| n.drift) {
+                    "  typed: the machine config names another version, and its next apply names that image again"
+                } else {
+                    "  as the machine config names"
+                };
+                lines.push(Line::from(vec![
+                    Span::raw(format!(" Version  {running} → {target}")),
+                    Span::styled(note, dim),
+                ]));
+                let again = if reading { "  reading again…" } else { "" };
+                match plan.node_target(&node.hostname) {
+                    Ok(_) => lines.push(Line::from(vec![
+                        Span::styled(
+                            format!(" Plan     READY · all {} checks pass", plan.counts.pass),
+                            fg(Color::Green),
+                        ),
+                        Span::styled(again, dim),
+                    ])),
+                    // Nothing wrong, nothing to do: not a failure
+                    Err(why) if n.is_some_and(|n| n.step == NodeStep::Current) => {
+                        lines.push(Line::from(vec![
+                            Span::styled(format!(" Plan     {why}; "), fg(Color::Yellow)),
+                            Span::styled("<t>", KEY),
+                            Span::styled(" types another version", fg(Color::Yellow)),
+                            Span::styled(again, dim),
+                        ]));
+                    }
+                    Err(_) => {
+                        let stopping: Vec<_> = plan
+                            .checks
+                            .iter()
+                            .filter(|c| c.verdict != Verdict::Pass)
+                            .collect();
+                        lines.push(Line::from(vec![
+                            Span::styled(
+                                format!(
+                                    " Plan     NOT READY · {} failed, {} unknown",
+                                    plan.counts.fail, plan.counts.unknown
+                                ),
+                                fg(Color::Red),
+                            ),
+                            Span::styled(again, dim),
+                        ]));
+                        for c in stopping.iter().take(UPGRADE_CHECKS_SHOWN) {
+                            let (mark, color) = match c.verdict {
+                                Verdict::Unknown => ("?", Color::Yellow),
+                                _ => ("✗", Color::Red),
+                            };
+                            let subject = match &c.node {
+                                Some(node) => format!("{} · {node}", c.title),
+                                None => c.title.clone(),
+                            };
+                            lines.push(Line::from(vec![
+                                Span::styled(format!("   {mark} "), fg(color)),
+                                Span::raw(format!("{subject}: {}", c.reason)),
+                            ]));
+                        }
+                        if stopping.len() > UPGRADE_CHECKS_SHOWN {
+                            lines.push(Line::from(Span::styled(
+                                format!(
+                                    "   and {} more: the Upgrade view lists every check",
+                                    stopping.len() - UPGRADE_CHECKS_SHOWN
+                                ),
+                                dim,
+                            )));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(text) = &self.upgrade.editing {
+            lines.push(Line::from(vec![
+                Span::raw(format!(" Talos version: {text}▏  ")),
+                Span::styled("<Enter>", KEY),
+                Span::styled(" plan for it (empty: the configured image)  ", dim),
+                Span::styled("<Esc>", KEY),
+                Span::styled(" keep", dim),
+            ]));
+        }
+        if let Some(why) = &self.upgrade.refused {
+            lines.push(Line::from(Span::styled(
+                format!(" Not started: {why}"),
+                fg(Color::Red),
+            )));
+        }
+        lines
     }
 
     /// The drain options last started with in this cluster
@@ -501,6 +752,10 @@ impl OperationsComponent {
         }
         let kind = self.kind();
         let task = self.spawn_safety(kind, &nodes);
+        if let (OpKind::Upgrade, Some(node)) = (kind, nodes.first()) {
+            self.upgrade = UpgradeChoice::default();
+            self.spawn_plan(node.hostname.clone());
+        }
         self.dialog = Some(Dialog::Start {
             kind,
             nodes,
@@ -592,6 +847,16 @@ impl OperationsComponent {
             self.message = Some("No home directory for the run files".to_string());
             return;
         };
+        let upgrade = match (kind, nodes.first()) {
+            (OpKind::Upgrade, Some(node)) => match self.upgrade_target(&node.hostname) {
+                Ok(target) => Some(target),
+                Err(why) => {
+                    self.message = Some(format!("Upgrade not started: {why}"));
+                    return;
+                }
+            },
+            _ => None,
+        };
         let request = OpRequest {
             context: self.context.clone(),
             target: self.run_target(&nodes),
@@ -599,6 +864,7 @@ impl OperationsComponent {
             nodes,
             options: self.drain.options.clone(),
             delay: self.drain.between,
+            upgrade,
         };
         match crate::operations::start(&self.runs, &dir, request, talos, self.cp_ip.clone()) {
             Ok(path) => {
@@ -643,6 +909,9 @@ impl OperationsComponent {
     }
 
     fn handle_dialog_key(&mut self, key: KeyEvent) -> Option<Action> {
+        if self.handle_upgrade_key(key) {
+            return None;
+        }
         let dialog = self.dialog.take()?;
         let yes = matches!(key.code, KeyCode::Char('y' | 'Y'));
         let no = matches!(key.code, KeyCode::Char('n' | 'N' | 'q') | KeyCode::Esc);
@@ -809,6 +1078,36 @@ impl OperationsComponent {
     fn key_hints_line(&self) -> Line<'static> {
         let key = |k: &'static str| Span::styled(k, KEY);
         let label = |l: &'static str| Span::raw(l);
+        // The digits that pick an operation: as many as are offered here
+        let last = self.ops().len();
+        if matches!(
+            &self.dialog,
+            Some(Dialog::Start {
+                kind: OpKind::Upgrade,
+                ..
+            })
+        ) {
+            if self.upgrade.editing.is_some() {
+                return Line::from(vec![
+                    key("<Enter>"),
+                    label(" plan for this version  "),
+                    key("<Esc>"),
+                    label(" keep the target"),
+                ]);
+            }
+            return Line::from(vec![
+                key("<j/k/Space/←/→>"),
+                label(" edit  "),
+                key("<t>"),
+                label(" version  "),
+                key("<r/a>"),
+                label(" refresh  "),
+                Span::styled("<y>", KEY_YES),
+                label(" start  "),
+                Span::styled("<n/Esc>", KEY_NO),
+                label(" cancel"),
+            ]);
+        }
         if let Some(Dialog::Start { kind, nodes, .. }) = &self.dialog
             && !Opt::shown(*kind, nodes.len()).is_empty()
         {
@@ -837,7 +1136,7 @@ impl OperationsComponent {
             return Line::from(vec![
                 key("<j/k>"),
                 label(" move  "),
-                key("<Enter/1-5>"),
+                Span::styled(format!("<Enter/1-{last}>"), KEY),
                 label(" pick  "),
                 key("<Esc>"),
                 label(" close"),
@@ -889,7 +1188,7 @@ impl OperationsComponent {
                 let mut spans = vec![
                     key("<Enter/o>"),
                     label(" choose the operation  "),
-                    key("<1-5>"),
+                    Span::styled(format!("<1-{last}>"), KEY),
                     label(" pick one"),
                 ];
                 if busy {
@@ -903,7 +1202,7 @@ impl OperationsComponent {
                     label(" check  "),
                     key("<Enter>"),
                     label(" start (asks first)  "),
-                    key("<o/1-5>"),
+                    Span::styled(format!("<o/1-{last}>"), KEY),
                     label(" operation"),
                 ];
                 if busy {
@@ -1312,6 +1611,7 @@ impl OperationsComponent {
                         *kind,
                         node,
                         &self.drain.options,
+                        None,
                     ) {
                         lines.push(Line::from(Span::styled(
                             format!("   $ {c}"),
@@ -1447,7 +1747,14 @@ impl OperationsComponent {
         let name_w = nodes.iter().map(|n| n.hostname.len()).max().unwrap_or(0);
         let mut commands = Vec::new();
         for node in nodes {
-            let cmds = crate::operations::commands_for(&self.context, kind, node, options);
+            let image = self.upgrade_target(&node.hostname).ok().map(|t| t.image);
+            let cmds = crate::operations::commands_for(
+                &self.context,
+                kind,
+                node,
+                options,
+                image.as_deref(),
+            );
             for (i, c) in cmds.into_iter().enumerate() {
                 let head = if i == 0 { node.hostname.as_str() } else { "" };
                 commands.push(Line::from(vec![
@@ -1461,8 +1768,19 @@ impl OperationsComponent {
             Some(info) => safety_lines(info),
         };
 
+        // An upgrade says first what it rolls to and whether the plan allows it
+        let upgrade_text: Vec<Line> = match (kind, nodes.first()) {
+            (OpKind::Upgrade, Some(node)) => self
+                .upgrade_lines(node)
+                .into_iter()
+                .map(|l| crate::ui_ext::ellipsize(l, width))
+                .collect(),
+            _ => Vec::new(),
+        };
+
         let [
             about,
+            upgrade_area,
             opts_area,
             summary,
             _,
@@ -1472,6 +1790,7 @@ impl OperationsComponent {
             safety_area,
         ] = Layout::vertical([
             Constraint::Length(1),
+            Constraint::Length(talos9s_core::convert::to_u16(upgrade_text.len())),
             Constraint::Length(talos9s_core::convert::to_u16(opts.len())),
             Constraint::Length(1),
             Constraint::Length(1),
@@ -1489,6 +1808,7 @@ impl OperationsComponent {
             )),
             about,
         );
+        frame.render_widget(Paragraph::new(upgrade_text), upgrade_area);
         let option_lines: Vec<Line> = self
             .drain
             .lines(&opts, cursor, preview)
@@ -1823,6 +2143,20 @@ fn status_color(status: RunStatus) -> Color {
     }
 }
 
+/// The version typed in the upgrade dialog: none when empty (the
+/// configured image), `v1.14.6` for `1.14.6`, an error for anything that
+/// isn't a version
+fn typed_version(text: &str) -> Result<Option<String>, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    match talos9s_core::upgrade::path::Version::parse(text) {
+        Some(version) => Ok(Some(version.to_string())),
+        None => Err(format!("{text} is not a Talos version (v1.14.6)")),
+    }
+}
+
 /// The checks as dialog lines: etcd without each control plane node, PDBs
 fn safety_lines(info: &SafetyInfo) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
@@ -2050,6 +2384,7 @@ impl Component for OperationsComponent {
         match action {
             Action::Tick => {
                 self.poll_safety();
+                self.poll_plan();
                 if self.safety_auto
                     && self.drain_start_open()
                     && self.safety_at.is_some_and(|t| t.elapsed() >= SAFETY_EVERY)
@@ -2180,7 +2515,7 @@ mod tests {
         with_history(&dir);
         let mut c = component(&dir, false);
         c.reload();
-        assert_eq!(c.ops().len(), 5);
+        assert_eq!(c.ops().len(), 6);
         // On a node: its own runs; `A` shows every run
         assert_eq!(c.history_rows().len(), 1, "lab1's runs only");
         press(&mut c, KeyCode::Char('A'));
@@ -2361,6 +2696,139 @@ mod tests {
         press(&mut c, KeyCode::Char('g'));
         press(&mut c, KeyCode::Enter);
         assert!(c.key_hints_line().width() <= 85, "{}", c.key_hints_line());
+    }
+
+    fn screen(c: &mut OperationsComponent, width: u16, height: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|f| {
+                c.draw(f, f.area()).unwrap();
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        let width = usize::from(buffer.area.width);
+        buffer
+            .content()
+            .chunks(width)
+            .map(|row| {
+                row.iter()
+                    .map(ratatui::buffer::Cell::symbol)
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// The plan the dialog got, for `lab1`: ready, or stopped by one check
+    fn upgrade_plan_for(ready: bool) -> Plan {
+        let mut plan = crate::components::upgrade::tests::plan();
+        plan.nodes[0].name = "lab1".to_string();
+        if ready {
+            plan.checks.retain(|c| c.verdict == Verdict::Pass);
+            plan.counts.fail = 0;
+            plan.outcome = talos9s_core::upgrade::plan::Outcome::Ready;
+        }
+        plan
+    }
+
+    /// Upgrade is the sixth operation of a node; its dialog shows the
+    /// target and the plan, and `y` starts nothing until the plan is ready
+    #[test]
+    fn upgrade_dialog_waits_for_a_ready_plan() {
+        let dir = std::env::temp_dir().join(format!("talos9s-opsupg-{}", std::process::id()));
+        let mut c = component(&dir, false);
+        press(&mut c, KeyCode::Char('6'));
+        assert_eq!(c.kind(), OpKind::Upgrade);
+        assert!(!component(&dir, true).ops().contains(&OpKind::Upgrade));
+        press(&mut c, KeyCode::Enter);
+        assert!(matches!(c.dialog, Some(Dialog::Start { .. })));
+        assert!(c.modal());
+        assert!(c.key_hints_line().width() <= 85, "{}", c.key_hints_line());
+
+        // No client: no plan, and `y` says so instead of starting
+        press(&mut c, KeyCode::Char('y'));
+        assert!(c.dialog.is_some());
+        assert!(c.upgrade.refused.as_deref().unwrap().contains("no plan"));
+
+        // A plan a check stops: listed, `y` still refused
+        c.upgrade.plan = Some(Ok(upgrade_plan_for(false)));
+        c.upgrade.refused = None;
+        let text = screen(&mut c, 100, 40);
+        assert!(text.contains("Upgrade on lab1?"), "{text}");
+        assert!(
+            text.contains("ghcr.io/siderolabs/installer:v1.14.6"),
+            "{text}"
+        );
+        assert!(text.contains("v1.13.4 → v1.14.6"), "{text}");
+        assert!(text.contains("NOT READY · 1 failed, 0 unknown"), "{text}");
+        assert!(text.contains("✗ DRBD: lab-w1: db/data"), "{text}");
+        press(&mut c, KeyCode::Char('y'));
+        assert!(c.dialog.is_some());
+        let text = screen(&mut c, 100, 40);
+        assert!(text.contains("Not started: the plan isn't ready"), "{text}");
+
+        // A ready plan: the commands name the image, and the target is set
+        c.upgrade.plan = Some(Ok(upgrade_plan_for(true)));
+        c.upgrade.refused = None;
+        let text = screen(&mut c, 140, 40);
+        assert!(text.contains("READY · all 1 checks pass"), "{text}");
+        assert!(
+            text.contains("upgrade --image ghcr.io/siderolabs/installer:v1.14.6 --no-reboot"),
+            "{text}"
+        );
+        let target = c.upgrade_target("lab1").unwrap();
+        assert_eq!(target.version, "v1.14.6");
+        assert_eq!(target.talos, None);
+
+        // `n` cancels; nothing ran
+        press(&mut c, KeyCode::Char('n'));
+        assert!(c.dialog.is_none());
+        assert!(c.running().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `t` types a version: letters go to the field (not to `y`/`n`), a
+    /// bad one is refused, Esc keeps the target, an empty one means the
+    /// configured image
+    #[test]
+    fn upgrade_dialog_version_field() {
+        let dir = std::env::temp_dir().join(format!("talos9s-opsupgv-{}", std::process::id()));
+        let mut c = component(&dir, false);
+        press(&mut c, KeyCode::Char('6'));
+        press(&mut c, KeyCode::Enter);
+        press(&mut c, KeyCode::Char('t'));
+        assert!(c.key_hints_line().width() <= 85, "{}", c.key_hints_line());
+        for ch in "ny".chars() {
+            press(&mut c, KeyCode::Char(ch));
+        }
+        assert!(c.dialog.is_some(), "typing never answers the dialog");
+        assert_eq!(c.upgrade.editing.as_deref(), Some("ny"));
+        press(&mut c, KeyCode::Enter);
+        assert!(
+            c.upgrade
+                .refused
+                .as_deref()
+                .unwrap()
+                .contains("not a Talos version")
+        );
+        assert!(c.upgrade.editing.is_some());
+        press(&mut c, KeyCode::Esc);
+        assert!(c.upgrade.editing.is_none() && c.dialog.is_some());
+        assert_eq!(c.upgrade.talos, None);
+
+        press(&mut c, KeyCode::Char('t'));
+        for ch in "1.14.6".chars() {
+            press(&mut c, KeyCode::Char(ch));
+        }
+        let text = screen(&mut c, 100, 40);
+        assert!(text.contains("Talos version: 1.14.6"), "{text}");
+        press(&mut c, KeyCode::Enter);
+        assert_eq!(c.upgrade.talos.as_deref(), Some("v1.14.6"));
+
+        assert_eq!(typed_version("  "), Ok(None));
+        assert_eq!(typed_version("v1.14.6"), Ok(Some("v1.14.6".to_string())));
+        assert!(typed_version("latest").is_err());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Drain's dialog has the options: keys move, toggle and step them,

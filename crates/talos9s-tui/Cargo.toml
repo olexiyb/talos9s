@@ -46,6 +46,8 @@ hyper = "1"
 hyper-util.workspace = true
 hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "native-tokio", "ring", "tls12"] }
 http-body-util = "0.1"
+# SHA-256 of the upgrade config (already in the tree through rustls)
+ring = "0.17"
 
 # Serialization
 serde.workspace = true

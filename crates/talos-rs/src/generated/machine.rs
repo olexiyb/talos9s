@@ -4096,3 +4096,655 @@ pub mod machine_service_client {
         }
     }
 }
+#[allow(clippy::all)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ImageServiceListRequest {
+    #[prost(message, optional, tag = "1")]
+    pub containerd: ::core::option::Option<super::common::ContainerdInstance>,
+}
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ImageServiceListResponse {
+    #[prost(string, tag = "1")]
+    pub name: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub digest: ::prost::alloc::string::String,
+    #[prost(int64, tag = "3")]
+    pub size: i64,
+    #[prost(message, optional, tag = "4")]
+    pub created_at: ::core::option::Option<::prost_types::Timestamp>,
+    #[prost(map = "string, string", tag = "5")]
+    pub labels: ::std::collections::HashMap<
+        ::prost::alloc::string::String,
+        ::prost::alloc::string::String,
+    >,
+}
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ImageServicePullRequest {
+    #[prost(message, optional, tag = "1")]
+    pub containerd: ::core::option::Option<super::common::ContainerdInstance>,
+    /// Image reference to pull.
+    #[prost(string, tag = "3")]
+    pub image_ref: ::prost::alloc::string::String,
+}
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ImageServicePullResponse {
+    #[prost(oneof = "image_service_pull_response::Response", tags = "1, 2")]
+    pub response: ::core::option::Option<image_service_pull_response::Response>,
+}
+/// Nested message and enum types in `ImageServicePullResponse`.
+pub mod image_service_pull_response {
+    #[allow(clippy::all)]
+    #[derive(Clone, PartialEq, Eq, Hash, ::prost::Oneof)]
+    pub enum Response {
+        /// Name of the pulled image (when done).
+        #[prost(string, tag = "1")]
+        Name(::prost::alloc::string::String),
+        /// Progress of the image pull (intermediate updates).
+        #[prost(message, tag = "2")]
+        PullProgress(super::ImageServicePullProgress),
+    }
+}
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ImageServiceImportRequest {
+    #[prost(oneof = "image_service_import_request::Request", tags = "1, 2")]
+    pub request: ::core::option::Option<image_service_import_request::Request>,
+}
+/// Nested message and enum types in `ImageServiceImportRequest`.
+pub mod image_service_import_request {
+    #[allow(clippy::all)]
+    #[derive(Clone, PartialEq, ::prost::Oneof)]
+    pub enum Request {
+        /// Containerd instance to use.
+        #[prost(message, tag = "1")]
+        Containerd(super::super::common::ContainerdInstance),
+        /// Chunk of the image tarball.
+        #[prost(message, tag = "2")]
+        ImageChunk(super::super::common::Data),
+    }
+}
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ImageServiceImportResponse {
+    /// Name of the imported image.
+    #[prost(string, tag = "1")]
+    pub name: ::prost::alloc::string::String,
+}
+#[allow(clippy::all)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ImageServicePullLayerProgress {
+    #[prost(enumeration = "image_service_pull_layer_progress::Status", tag = "1")]
+    pub status: i32,
+    #[prost(message, optional, tag = "2")]
+    pub elapsed: ::core::option::Option<::prost_types::Duration>,
+    #[prost(int64, tag = "3")]
+    pub offset: i64,
+    #[prost(int64, tag = "4")]
+    pub total: i64,
+}
+/// Nested message and enum types in `ImageServicePullLayerProgress`.
+pub mod image_service_pull_layer_progress {
+    #[allow(clippy::all)]
+    #[derive(
+        Clone,
+        Copy,
+        Debug,
+        PartialEq,
+        Eq,
+        Hash,
+        PartialOrd,
+        Ord,
+        ::prost::Enumeration
+    )]
+    #[repr(i32)]
+    pub enum Status {
+        /// Keep this in sync with ImagePullLayerProgress.Status.
+        Downloading = 0,
+        DownloadComplete = 1,
+        Extracting = 2,
+        ExtractComplete = 3,
+        AlreadyExists = 4,
+    }
+    impl Status {
+        /// String value of the enum field names used in the ProtoBuf definition.
+        ///
+        /// The values are not transformed in any way and thus are considered stable
+        /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+        pub fn as_str_name(&self) -> &'static str {
+            match self {
+                Self::Downloading => "DOWNLOADING",
+                Self::DownloadComplete => "DOWNLOAD_COMPLETE",
+                Self::Extracting => "EXTRACTING",
+                Self::ExtractComplete => "EXTRACT_COMPLETE",
+                Self::AlreadyExists => "ALREADY_EXISTS",
+            }
+        }
+        /// Creates an enum from field names used in the ProtoBuf definition.
+        pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+            match value {
+                "DOWNLOADING" => Some(Self::Downloading),
+                "DOWNLOAD_COMPLETE" => Some(Self::DownloadComplete),
+                "EXTRACTING" => Some(Self::Extracting),
+                "EXTRACT_COMPLETE" => Some(Self::ExtractComplete),
+                "ALREADY_EXISTS" => Some(Self::AlreadyExists),
+                _ => None,
+            }
+        }
+    }
+}
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ImageServicePullProgress {
+    #[prost(string, tag = "1")]
+    pub layer_id: ::prost::alloc::string::String,
+    #[prost(message, optional, tag = "2")]
+    pub progress: ::core::option::Option<ImageServicePullLayerProgress>,
+}
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ImageServiceRemoveRequest {
+    #[prost(message, optional, tag = "1")]
+    pub containerd: ::core::option::Option<super::common::ContainerdInstance>,
+    /// Image reference to remove.
+    #[prost(string, tag = "2")]
+    pub image_ref: ::prost::alloc::string::String,
+}
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ImageServiceVerifyRequest {
+    /// Image reference to verify.
+    ///
+    /// The image reference could be either in:
+    ///
+    /// * the digest form (e.g. "docker.io/library/nginx@sha256:abc123...") to ensure that the exact image is verified.
+    /// * the tag form (e.g. "docker.io/library/nginx:latest") to verify the image currently pointed by the tag, and the resolved
+    ///   digested will be returned in the response.
+    ///
+    /// Any other format will cause the error.
+    #[prost(string, tag = "1")]
+    pub image_ref: ::prost::alloc::string::String,
+    /// Authentication credentials for the registry (if needed).
+    ///
+    /// By default Talos will use configured auth, but additional
+    /// image pull secret can be submitted here.
+    #[prost(message, optional, tag = "2")]
+    pub credentials: ::core::option::Option<ImageServiceCredentials>,
+}
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ImageServiceCredentials {
+    /// Host of the registry (e.g. "docker.io").
+    #[prost(string, tag = "1")]
+    pub host: ::prost::alloc::string::String,
+    /// Username for the registry.
+    #[prost(string, tag = "2")]
+    pub username: ::prost::alloc::string::String,
+    /// Password (token) for the registry.
+    #[prost(string, tag = "3")]
+    pub password: ::prost::alloc::string::String,
+}
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ImageServiceVerifyResponse {
+    /// Was the image verified: if it didn't match any verify rule, false will be returned.
+    /// If the image matched the rule, but the verification failed, an error will be returned.
+    #[prost(bool, tag = "1")]
+    pub verified: bool,
+    /// Free-form verification result message, e.g. with details about the matched rule and how the image was verified.
+    #[prost(string, tag = "2")]
+    pub message: ::prost::alloc::string::String,
+    /// The pinned image reference with resolved digest that was verified (e.g. "docker.io/library/nginx@sha256:abc123...").
+    ///
+    /// This is only set if verified=true.
+    #[prost(string, tag = "3")]
+    pub digested_image_ref: ::prost::alloc::string::String,
+}
+/// Generated client implementations.
+pub mod image_service_client {
+    #![allow(
+        unused_variables,
+        dead_code,
+        missing_docs,
+        clippy::wildcard_imports,
+        clippy::let_unit_value,
+    )]
+    use tonic::codegen::*;
+    use tonic::codegen::http::Uri;
+    /// The machine service definition.
+    #[derive(Debug, Clone)]
+    pub struct ImageServiceClient<T> {
+        inner: tonic::client::Grpc<T>,
+    }
+    impl ImageServiceClient<tonic::transport::Channel> {
+        /// Attempt to create a new client by connecting to a given endpoint.
+        pub async fn connect<D>(dst: D) -> Result<Self, tonic::transport::Error>
+        where
+            D: TryInto<tonic::transport::Endpoint>,
+            D::Error: Into<StdError>,
+        {
+            let conn = tonic::transport::Endpoint::new(dst)?.connect().await?;
+            Ok(Self::new(conn))
+        }
+    }
+    impl<T> ImageServiceClient<T>
+    where
+        T: tonic::client::GrpcService<tonic::body::Body>,
+        T::Error: Into<StdError>,
+        T::ResponseBody: Body<Data = Bytes> + std::marker::Send + 'static,
+        <T::ResponseBody as Body>::Error: Into<StdError> + std::marker::Send,
+    {
+        pub fn new(inner: T) -> Self {
+            let inner = tonic::client::Grpc::new(inner);
+            Self { inner }
+        }
+        pub fn with_origin(inner: T, origin: Uri) -> Self {
+            let inner = tonic::client::Grpc::with_origin(inner, origin);
+            Self { inner }
+        }
+        pub fn with_interceptor<F>(
+            inner: T,
+            interceptor: F,
+        ) -> ImageServiceClient<InterceptedService<T, F>>
+        where
+            F: tonic::service::Interceptor,
+            T::ResponseBody: Default,
+            T: tonic::codegen::Service<
+                http::Request<tonic::body::Body>,
+                Response = http::Response<
+                    <T as tonic::client::GrpcService<tonic::body::Body>>::ResponseBody,
+                >,
+            >,
+            <T as tonic::codegen::Service<
+                http::Request<tonic::body::Body>,
+            >>::Error: Into<StdError> + std::marker::Send + std::marker::Sync,
+        {
+            ImageServiceClient::new(InterceptedService::new(inner, interceptor))
+        }
+        /// Compress requests with the given encoding.
+        ///
+        /// This requires the server to support it otherwise it might respond with an
+        /// error.
+        #[must_use]
+        pub fn send_compressed(mut self, encoding: CompressionEncoding) -> Self {
+            self.inner = self.inner.send_compressed(encoding);
+            self
+        }
+        /// Enable decompressing responses.
+        #[must_use]
+        pub fn accept_compressed(mut self, encoding: CompressionEncoding) -> Self {
+            self.inner = self.inner.accept_compressed(encoding);
+            self
+        }
+        /// Limits the maximum size of a decoded message.
+        ///
+        /// Default: `4MB`
+        #[must_use]
+        pub fn max_decoding_message_size(mut self, limit: usize) -> Self {
+            self.inner = self.inner.max_decoding_message_size(limit);
+            self
+        }
+        /// Limits the maximum size of an encoded message.
+        ///
+        /// Default: `usize::MAX`
+        #[must_use]
+        pub fn max_encoding_message_size(mut self, limit: usize) -> Self {
+            self.inner = self.inner.max_encoding_message_size(limit);
+            self
+        }
+        /// List images in the containerd.
+        pub async fn list(
+            &mut self,
+            request: impl tonic::IntoRequest<super::ImageServiceListRequest>,
+        ) -> std::result::Result<
+            tonic::Response<tonic::codec::Streaming<super::ImageServiceListResponse>>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/machine.ImageService/List",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut().insert(GrpcMethod::new("machine.ImageService", "List"));
+            self.inner.server_streaming(req, path, codec).await
+        }
+        /// Pull an image into the containerd.
+        pub async fn pull(
+            &mut self,
+            request: impl tonic::IntoRequest<super::ImageServicePullRequest>,
+        ) -> std::result::Result<
+            tonic::Response<tonic::codec::Streaming<super::ImageServicePullResponse>>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/machine.ImageService/Pull",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut().insert(GrpcMethod::new("machine.ImageService", "Pull"));
+            self.inner.server_streaming(req, path, codec).await
+        }
+        /// Import an image from a stream (tarball).
+        pub async fn import(
+            &mut self,
+            request: impl tonic::IntoStreamingRequest<
+                Message = super::ImageServiceImportRequest,
+            >,
+        ) -> std::result::Result<
+            tonic::Response<super::ImageServiceImportResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/machine.ImageService/Import",
+            );
+            let mut req = request.into_streaming_request();
+            req.extensions_mut()
+                .insert(GrpcMethod::new("machine.ImageService", "Import"));
+            self.inner.client_streaming(req, path, codec).await
+        }
+        /// Remove an image from the containerd.
+        pub async fn remove(
+            &mut self,
+            request: impl tonic::IntoRequest<super::ImageServiceRemoveRequest>,
+        ) -> std::result::Result<tonic::Response<()>, tonic::Status> {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/machine.ImageService/Remove",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(GrpcMethod::new("machine.ImageService", "Remove"));
+            self.inner.unary(req, path, codec).await
+        }
+        /// Verify an image signature.
+        pub async fn verify(
+            &mut self,
+            request: impl tonic::IntoRequest<super::ImageServiceVerifyRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ImageServiceVerifyResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/machine.ImageService/Verify",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(GrpcMethod::new("machine.ImageService", "Verify"));
+            self.inner.unary(req, path, codec).await
+        }
+    }
+}
+/// InstallArtifactsSource specifies the source of the installation artifacts.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct InstallArtifactsSource {
+    /// The reference name of the image, as returned by `talosctl image pull`.
+    #[prost(string, tag = "1")]
+    pub image_name: ::prost::alloc::string::String,
+}
+/// InstallDestination specifies the target for installation.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct InstallDestination {
+    /// The disk to which Talos should be installed, e.g. "/dev/sda".
+    #[prost(string, tag = "1")]
+    pub disk: ::prost::alloc::string::String,
+}
+/// LifecycleServiceInstallRequest contains the necessary information to perform an installation.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct LifecycleServiceInstallRequest {
+    /// The containerd instance to use for pulling the installation artifacts.
+    #[prost(message, optional, tag = "1")]
+    pub containerd: ::core::option::Option<super::common::ContainerdInstance>,
+    /// The source of the installation artifacts.
+    #[prost(message, optional, tag = "2")]
+    pub source: ::core::option::Option<InstallArtifactsSource>,
+    /// The destination for the installation.
+    #[prost(message, optional, tag = "3")]
+    pub destination: ::core::option::Option<InstallDestination>,
+}
+/// LifecycleServiceInstallProgress represents the progress of the installation or upgrade process.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct LifecycleServiceInstallProgress {
+    #[prost(oneof = "lifecycle_service_install_progress::Response", tags = "1, 2")]
+    pub response: ::core::option::Option<lifecycle_service_install_progress::Response>,
+}
+/// Nested message and enum types in `LifecycleServiceInstallProgress`.
+pub mod lifecycle_service_install_progress {
+    #[allow(clippy::all)]
+    #[derive(Clone, PartialEq, Eq, Hash, ::prost::Oneof)]
+    pub enum Response {
+        /// A message indicating the current progress of the installation or upgrade.
+        #[prost(string, tag = "1")]
+        Message(::prost::alloc::string::String),
+        /// An exit code indicating the result of the installation or upgrade process.
+        /// A non-zero value indicates an error.
+        /// Server SHOULD NOT respond with error, even if the value is non-zero.
+        /// It's responsibility of the client to handle the exit code appropriately.
+        #[prost(int32, tag = "2")]
+        ExitCode(i32),
+    }
+}
+/// LifecycleServiceInstallResponse is the response message for the Install RPC, containing progress updates.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct LifecycleServiceInstallResponse {
+    /// The progress of the installation process.
+    #[prost(message, optional, tag = "1")]
+    pub progress: ::core::option::Option<LifecycleServiceInstallProgress>,
+}
+/// LifecycleServiceUpgradeRequest contains the necessary information to perform an upgrade.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct LifecycleServiceUpgradeRequest {
+    /// The containerd instance to use for pulling the installation artifacts.
+    #[prost(message, optional, tag = "1")]
+    pub containerd: ::core::option::Option<super::common::ContainerdInstance>,
+    /// The source of the installation artifacts for the upgrade.
+    #[prost(message, optional, tag = "2")]
+    pub source: ::core::option::Option<InstallArtifactsSource>,
+}
+/// LifecycleServiceUpgradeResponse is the response message for the Upgrade RPC, containing progress updates.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct LifecycleServiceUpgradeResponse {
+    /// The progress of the upgrade process.
+    #[prost(message, optional, tag = "1")]
+    pub progress: ::core::option::Option<LifecycleServiceInstallProgress>,
+}
+/// Generated client implementations.
+pub mod lifecycle_service_client {
+    #![allow(
+        unused_variables,
+        dead_code,
+        missing_docs,
+        clippy::wildcard_imports,
+        clippy::let_unit_value,
+    )]
+    use tonic::codegen::*;
+    use tonic::codegen::http::Uri;
+    /// The LifecycleService handles installation and upgrade operations.
+    #[derive(Debug, Clone)]
+    pub struct LifecycleServiceClient<T> {
+        inner: tonic::client::Grpc<T>,
+    }
+    impl LifecycleServiceClient<tonic::transport::Channel> {
+        /// Attempt to create a new client by connecting to a given endpoint.
+        pub async fn connect<D>(dst: D) -> Result<Self, tonic::transport::Error>
+        where
+            D: TryInto<tonic::transport::Endpoint>,
+            D::Error: Into<StdError>,
+        {
+            let conn = tonic::transport::Endpoint::new(dst)?.connect().await?;
+            Ok(Self::new(conn))
+        }
+    }
+    impl<T> LifecycleServiceClient<T>
+    where
+        T: tonic::client::GrpcService<tonic::body::Body>,
+        T::Error: Into<StdError>,
+        T::ResponseBody: Body<Data = Bytes> + std::marker::Send + 'static,
+        <T::ResponseBody as Body>::Error: Into<StdError> + std::marker::Send,
+    {
+        pub fn new(inner: T) -> Self {
+            let inner = tonic::client::Grpc::new(inner);
+            Self { inner }
+        }
+        pub fn with_origin(inner: T, origin: Uri) -> Self {
+            let inner = tonic::client::Grpc::with_origin(inner, origin);
+            Self { inner }
+        }
+        pub fn with_interceptor<F>(
+            inner: T,
+            interceptor: F,
+        ) -> LifecycleServiceClient<InterceptedService<T, F>>
+        where
+            F: tonic::service::Interceptor,
+            T::ResponseBody: Default,
+            T: tonic::codegen::Service<
+                http::Request<tonic::body::Body>,
+                Response = http::Response<
+                    <T as tonic::client::GrpcService<tonic::body::Body>>::ResponseBody,
+                >,
+            >,
+            <T as tonic::codegen::Service<
+                http::Request<tonic::body::Body>,
+            >>::Error: Into<StdError> + std::marker::Send + std::marker::Sync,
+        {
+            LifecycleServiceClient::new(InterceptedService::new(inner, interceptor))
+        }
+        /// Compress requests with the given encoding.
+        ///
+        /// This requires the server to support it otherwise it might respond with an
+        /// error.
+        #[must_use]
+        pub fn send_compressed(mut self, encoding: CompressionEncoding) -> Self {
+            self.inner = self.inner.send_compressed(encoding);
+            self
+        }
+        /// Enable decompressing responses.
+        #[must_use]
+        pub fn accept_compressed(mut self, encoding: CompressionEncoding) -> Self {
+            self.inner = self.inner.accept_compressed(encoding);
+            self
+        }
+        /// Limits the maximum size of a decoded message.
+        ///
+        /// Default: `4MB`
+        #[must_use]
+        pub fn max_decoding_message_size(mut self, limit: usize) -> Self {
+            self.inner = self.inner.max_decoding_message_size(limit);
+            self
+        }
+        /// Limits the maximum size of an encoded message.
+        ///
+        /// Default: `usize::MAX`
+        #[must_use]
+        pub fn max_encoding_message_size(mut self, limit: usize) -> Self {
+            self.inner = self.inner.max_encoding_message_size(limit);
+            self
+        }
+        /// Install Talos to disk.
+        /// The RPC should fail if the Talos is already installed on the target disk.
+        pub async fn install(
+            &mut self,
+            request: impl tonic::IntoRequest<super::LifecycleServiceInstallRequest>,
+        ) -> std::result::Result<
+            tonic::Response<
+                tonic::codec::Streaming<super::LifecycleServiceInstallResponse>,
+            >,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/machine.LifecycleService/Install",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(GrpcMethod::new("machine.LifecycleService", "Install"));
+            self.inner.server_streaming(req, path, codec).await
+        }
+        /// Upgrade Talos to a new version.
+        /// The RPC should fail if Talos is not already installed on the target disk.
+        pub async fn upgrade(
+            &mut self,
+            request: impl tonic::IntoRequest<super::LifecycleServiceUpgradeRequest>,
+        ) -> std::result::Result<
+            tonic::Response<
+                tonic::codec::Streaming<super::LifecycleServiceUpgradeResponse>,
+            >,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/machine.LifecycleService/Upgrade",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(GrpcMethod::new("machine.LifecycleService", "Upgrade"));
+            self.inner.server_streaming(req, path, codec).await
+        }
+    }
+}

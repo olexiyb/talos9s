@@ -21,6 +21,8 @@ pub enum Action {
     ),
     /// Show etcd cluster status
     ShowEtcd,
+    /// Upgrade plan of the selected cluster
+    ShowUpgrade,
     /// Show processes for a node: (hostname, address)
     /// Processes of one or more nodes: (title, nodes)
     ShowProcesses(String, Vec<crate::components::ProcessNode>),

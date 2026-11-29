@@ -4,6 +4,7 @@ use clap::Parser;
 use color_eyre::Result;
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 use std::time::Duration;
 use talos9s_tui::App;
 use tracing::Level;
@@ -30,26 +31,26 @@ struct Cli {
     no_update_check: bool,
 
     /// Talos context to use (from talosconfig)
-    #[arg(short, long, env = "TALOS9S_CONTEXT")]
+    #[arg(short, long, env = "TALOS9S_CONTEXT", global = true)]
     context: Option<String>,
 
     /// Path to talosconfig file
-    #[arg(long)]
+    #[arg(long, global = true)]
     config: Option<String>,
 
     /// Use only this kubeconfig for Kubernetes, as its identity (e.g. your
     /// OIDC user), instead of the admin kubeconfig fetched from a control
     /// plane node. The context whose CA matches the cluster is used; with
     /// none, the Kubernetes views show the error
-    #[arg(long, env = "TALOS9S_KUBECONFIG")]
+    #[arg(long, env = "TALOS9S_KUBECONFIG", global = true)]
     kubeconfig: Option<std::path::PathBuf>,
 
     /// Enable debug logging
-    #[arg(short, long)]
+    #[arg(short, long, global = true)]
     debug: bool,
 
     /// Log file path (default: <temp_dir>/talos9s-<pid>.log)
-    #[arg(long)]
+    #[arg(long, global = true)]
     log_file: Option<String>,
 
     /// Number of log lines to fetch (default: 500)
@@ -63,15 +64,68 @@ struct Cli {
     /// Endpoint to connect to in insecure mode (e.g., 192.168.1.100 or 192.168.1.100:50000)
     #[arg(short, long, requires = "insecure")]
     endpoint: Option<String>,
+
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(clap::Subcommand, Debug)]
+enum Command {
+    /// Talos upgrades
+    #[command(subcommand)]
+    Upgrade(UpgradeCommand),
+}
+
+#[derive(clap::Subcommand, Debug)]
+enum UpgradeCommand {
+    /// Check whether the cluster can roll to the target now: reads
+    /// everything, changes nothing. Exit code 0 ready, 1 a check failed,
+    /// 2 only unknowns, 3 couldn't plan
+    Plan(PlanArgs),
+}
+
+#[derive(clap::Args, Debug)]
+struct PlanArgs {
+    /// The Talos version every node's config should name (default: the
+    /// tag most configs name)
+    #[arg(long)]
+    talos: Option<String>,
+
+    /// Upgrade config (default: ~/.talos9s/upgrades/<context>.yaml, which
+    /// may be missing)
+    #[arg(long)]
+    upgrade_config: Option<PathBuf>,
+
+    /// Roll nodes whose config names another version to --talos for this
+    /// run (the next config apply writes the old image back)
+    #[arg(long, requires = "talos")]
+    allow_drift: bool,
+
+    /// Only these nodes (comma-separated)
+    #[arg(long, value_delimiter = ',')]
+    nodes: Vec<String>,
+
+    /// These nodes first, in this order (comma-separated); the rest after
+    #[arg(long, value_delimiter = ',')]
+    order: Vec<String>,
+
+    #[arg(long, value_enum, default_value = "text")]
+    output: Output,
+}
+
+#[derive(clap::ValueEnum, Clone, Copy, Debug)]
+enum Output {
+    Text,
+    Json,
 }
 
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() -> Result<ExitCode> {
     // Parse CLI arguments
     let cli = Cli::parse();
     if cli.version {
         print_version();
-        return Ok(());
+        return Ok(ExitCode::SUCCESS);
     }
 
     // Initialize error handling
@@ -135,6 +189,10 @@ async fn main() -> Result<()> {
         talos9s_tui::components::diagnostics::k8s::set_kubeconfig_override(path);
     }
 
+    if let Some(Command::Upgrade(UpgradeCommand::Plan(args))) = cli.command {
+        return Ok(upgrade_plan(cli.context, cli.config, args).await);
+    }
+
     // Run the TUI
     let mut app = App::new(
         cli.config,
@@ -146,10 +204,76 @@ async fn main() -> Result<()> {
     if cli.no_update_check {
         app.disable_update_check();
     }
+    app.enable_self_update();
     app.run().await?;
 
     tracing::info!("Goodbye!");
-    Ok(())
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Couldn't make a plan (context, config, cluster unreachable)
+const EXIT_NO_PLAN: u8 = 3;
+
+/// `talos9s upgrade plan`: the plan on stdout, the exit code says the outcome
+#[allow(clippy::print_stdout, clippy::print_stderr)] // a CLI command: printing is the point
+async fn upgrade_plan(
+    context: Option<String>,
+    talosconfig: Option<String>,
+    args: PlanArgs,
+) -> ExitCode {
+    use talos9s_core::upgrade::plan::PlanOptions;
+    use talos9s_tui::upgrade::{gather, report};
+
+    let context = match context.map_or_else(|| current_context(talosconfig.as_deref()), Ok) {
+        Ok(context) => context,
+        Err(e) => {
+            eprintln!("talos9s upgrade plan: {e}");
+            return ExitCode::from(EXIT_NO_PLAN);
+        }
+    };
+    let (config, source) = match report::load_config(&context, args.upgrade_config.as_deref()) {
+        Ok(loaded) => loaded,
+        Err(e) => {
+            eprintln!("talos9s upgrade plan: {e}");
+            return ExitCode::from(EXIT_NO_PLAN);
+        }
+    };
+    let opts = PlanOptions {
+        talos: args.talos,
+        allow_drift: args.allow_drift,
+        nodes: args.nodes,
+        order: args.order,
+    };
+    let config_dir = source.path.as_deref().and_then(Path::parent);
+    let request = gather::Request {
+        context: &context,
+        talosconfig: talosconfig.as_deref(),
+        config: &config,
+        config_dir,
+        opts: &opts,
+    };
+    tracing::info!("Planning an upgrade of {}", context);
+    match gather::plan(&request).await {
+        Ok(plan) => {
+            match args.output {
+                Output::Text => print!("{}", report::text(&plan, &source)),
+                Output::Json => println!("{}", report::json(&plan, &source)),
+            }
+            ExitCode::from(plan.outcome.exit_code())
+        }
+        Err(e) => {
+            eprintln!("talos9s upgrade plan: {e}");
+            ExitCode::from(EXIT_NO_PLAN)
+        }
+    }
+}
+
+/// The talosconfig's current context
+fn current_context(talosconfig: Option<&str>) -> std::result::Result<String, String> {
+    let config = talos_rs::TalosConfig::load(talosconfig).map_err(|e| e.to_string())?;
+    Some(config.context)
+        .filter(|c| !c.is_empty())
+        .ok_or_else(|| "no --context and no current context in the talosconfig".to_string())
 }
 
 /// `talos9s 0.2.0`, and the newer release the last daily check found

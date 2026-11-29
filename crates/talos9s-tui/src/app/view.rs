@@ -10,7 +10,8 @@ use crate::components::{
     BackgroundRefresh, Component, ContainersComponent, DiagnosticsComponent, EtcdComponent,
     GroupComponent, KubernetesComponent, LifecycleComponent, MultiLogsComponent,
     NetworkStatsComponent, NodeInfoComponent, OperationsComponent, ProcessesComponent,
-    SecurityComponent, StorageComponent, VolumesComponent, WorkloadHealthComponent,
+    SecurityComponent, StorageComponent, UpgradeComponent, VolumesComponent,
+    WorkloadHealthComponent,
 };
 use tokio::task::JoinHandle;
 
@@ -33,6 +34,7 @@ pub(super) enum View {
     Storage,
     NodeInfo,
     Operations,
+    Upgrade,
     Group,
     /// A menu view with nothing to show for the selection (`App::hint`)
     Hint,
@@ -58,6 +60,7 @@ pub(super) enum ViewComponent {
     Storage(Box<StorageComponent>),
     NodeInfo(Box<NodeInfoComponent>),
     Operations(Box<OperationsComponent>),
+    Upgrade(Box<UpgradeComponent>),
     Group(Box<GroupComponent>),
 }
 
@@ -79,6 +82,7 @@ macro_rules! each {
             ViewComponent::Storage($c) => $body,
             ViewComponent::NodeInfo($c) => $body,
             ViewComponent::Operations($c) => $body,
+            ViewComponent::Upgrade($c) => $body,
             ViewComponent::Group($c) => $body,
         }
     };
@@ -184,6 +188,7 @@ impl ViewComponent {
             ViewComponent::Storage(_) => View::Storage,
             ViewComponent::NodeInfo(_) => View::NodeInfo,
             ViewComponent::Operations(_) => View::Operations,
+            ViewComponent::Upgrade(_) => View::Upgrade,
             ViewComponent::Group(_) => View::Group,
         }
     }
@@ -210,6 +215,7 @@ impl ViewComponent {
                 return None;
             }
             ViewComponent::Etcd(c) => spawn_refresh!(c, ViewComponent::Etcd),
+            ViewComponent::Upgrade(c) => spawn_refresh!(c, ViewComponent::Upgrade),
             ViewComponent::Processes(c) => spawn_refresh!(c, ViewComponent::Processes),
             ViewComponent::Containers(c) => spawn_refresh!(c, ViewComponent::Containers),
             ViewComponent::Diagnostics(c) => spawn_refresh!(c, ViewComponent::Diagnostics),
@@ -230,6 +236,7 @@ impl ViewComponent {
         use ViewComponent as V;
         match (self, refreshed) {
             (V::Etcd(c), V::Etcd(r)) => c.adopt_refresh(*r),
+            (V::Upgrade(c), V::Upgrade(r)) => c.adopt_refresh(*r),
             (V::Processes(c), V::Processes(r)) => c.adopt_refresh(*r),
             (V::Containers(c), V::Containers(r)) => c.adopt_refresh(*r),
             (V::Diagnostics(c), V::Diagnostics(r)) => c.adopt_refresh(*r),

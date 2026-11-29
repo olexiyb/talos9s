@@ -40,11 +40,20 @@ What talos9s changes on a cluster, and the guards each change needs.
   `drain_preview` on every checked node; unknown when unread, never "none").
   `fate` and `select_pods_to_evict` must agree (`fate_agrees_with_the_drain`). Saved per context in `state.yaml` (`DrainState`),
   never `force`.
+- **Upgrade** (one node, `plans/upgrades.md`): starts only on a plan that
+  lets the node roll (`Plan::node_target`; failed or unknown stops it), in
+  the dialog and again in the run. Pull and write don't disturb the node;
+  from the write on, a stop that didn't reboot says the new version boots
+  at the next reboot. Done means Ready, the target version reported and,
+  on the control plane, etcd healthy; otherwise the node stays cordoned.
+  The typed version is text input in a dialog answered with `y`/`n`: while
+  it is typed, letters go to the field.
 - **Fixes are not operations:** diagnostic fixes and storage remedies are
   shown and copied, never run (`CLAUDE.md`).
 - Live tests open these dialogs and cancel with `n`; never confirm one.
 - **One engine** (`crate::operations`): cordon,
-  uncordon, drain, reboot and shutdown on one node or node by node, run in
+  uncordon, drain, reboot, shutdown and upgrade on one node or node by node
+  (shutdown and upgrade: one node), run in
   the app's `Runs` registry (one per context) so they outlive the view.
   Every step is a line in the run file (masked, flushed); a failure after
   cordoning uncordons again, but only a node this run cordoned (one

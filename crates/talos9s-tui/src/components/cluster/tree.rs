@@ -581,6 +581,10 @@ impl ClusterComponent {
         self.newer_version = version;
     }
 
+    pub fn set_can_self_update(&mut self, can: bool) {
+        self.can_self_update = can;
+    }
+
     pub fn auto_refresh(&self) -> bool {
         self.auto_refresh
     }

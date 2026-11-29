@@ -30,6 +30,15 @@ pub fn restore() -> Result<()> {
     Ok(())
 }
 
+/// Take the terminal back after `restore()` lent it to another program (the
+/// log viewer, the updater)
+pub fn resume(terminal: &mut Tui) -> Result<()> {
+    terminal::enable_raw_mode()?;
+    crossterm::execute!(io::stdout(), EnterAlternateScreen, EnableMouseCapture)?;
+    terminal.clear()?;
+    Ok(())
+}
+
 /// Restore the terminal and exit when the process is told to stop
 /// (SIGINT from an IDE's stop button, SIGTERM from cargo-watch's restart).
 /// In raw mode Ctrl+C is a key, not a signal, so this only fires for

@@ -58,6 +58,20 @@ fn quit_question() -> Line<'static> {
     ])
 }
 
+/// Bottom line while `U` waits for an answer
+fn update_question(newer: &str) -> Line<'static> {
+    Line::from(vec![
+        Span::raw(format!(
+            "Update talos9s {} to {newer} and restart?  ",
+            crate::update::VERSION
+        )),
+        Span::styled("<y>", crate::ui_ext::KEY_YES),
+        Span::raw(" yes  "),
+        Span::styled("<n/Esc>", crate::ui_ext::KEY_NO),
+        Span::raw(" no"),
+    ])
+}
+
 /// How long the wizard waits for `talosctl apply-config` / `bootstrap`
 const APPLY_TIMEOUT: Duration = Duration::from_secs(60);
 const BOOTSTRAP_TIMEOUT: Duration = Duration::from_secs(60);
@@ -129,6 +143,14 @@ pub struct App {
     /// When this run last asked, answered or not: a failed check waits for
     /// the interval too instead of being retried on every loop
     update_tried_at: Option<u64>,
+    /// The updater that came with this install, or none: `U` needs it
+    self_update: Option<crate::update::SelfUpdate>,
+    /// `U` asked "Update talos9s?"; the next key answers
+    confirm_update: bool,
+    /// The answer was yes: the loop runs the updater
+    update_requested: bool,
+    /// Why `U` didn't update, on the bottom line for a while
+    update_refused: Option<(std::time::Instant, String)>,
     /// Operations running in the background, one per context
     /// (`crate::operations`)
     runs: crate::operations::Runs,
@@ -206,6 +228,10 @@ impl App {
             update: Default::default(),
             update_job: None,
             update_tried_at: None,
+            self_update: None,
+            confirm_update: false,
+            update_requested: false,
+            update_refused: None,
             runs: crate::operations::Runs::default(),
             quit_refused: None,
             tail_lines,
@@ -631,6 +657,68 @@ impl App {
         self.update_job = Some(tokio::spawn(crate::update::fetch_latest()));
     }
 
+    /// Look for the updater that came with this install; without one `U`
+    /// does nothing and the top line shows no key
+    pub fn enable_self_update(&mut self) {
+        self.self_update = crate::update::SelfUpdate::find();
+        self.cluster.set_can_self_update(self.self_update.is_some());
+    }
+
+    /// `U`: ask before updating, when a newer release is known and this
+    /// install has an updater; not while an operation runs, which the
+    /// restart would cut off
+    fn ask_update(&mut self) {
+        if self.self_update.is_none() || self.update.newer().is_none() {
+            return;
+        }
+        if let Some(what) = crate::operations::header_status(&self.runs) {
+            self.update_refused = Some((
+                std::time::Instant::now(),
+                format!("{what}: update talos9s when it is done"),
+            ));
+            return;
+        }
+        self.confirm_update = true;
+    }
+
+    /// Hand the terminal to the updater, then start the new binary in this
+    /// process's place (it opens on the same view: the state is saved
+    /// first). When the update fails, say why, wait for Enter and carry on.
+    // The terminal is the updater's here, and ours to print on
+    #[allow(clippy::print_stdout)]
+    fn run_self_update(&mut self, terminal: &mut Tui) -> Result<()> {
+        let (Some(update), Some(newer)) = (
+            self.self_update.clone(),
+            self.update.newer().map(str::to_string),
+        ) else {
+            return Ok(());
+        };
+        let change = format!("{} to {newer}", crate::update::VERSION);
+        self.persist_state();
+        crate::audit::audit_start("self-update", "local", &change);
+        tui::restore()?;
+        println!("Updating talos9s {change}");
+        let problem = match update.install() {
+            Ok(()) => {
+                crate::audit::audit_success("self-update", "local", &change);
+                tracing::info!("Updated talos9s {change}, starting it");
+                // Returns only when it couldn't
+                let why = update.restart();
+                format!("Updated, but talos9s didn't start again: {why}")
+            }
+            Err(e) => {
+                crate::audit::audit_failure("self-update", "local", &e);
+                format!("Update failed: {e}")
+            }
+        };
+        tracing::warn!("{problem}");
+        println!("{problem}\nPress Enter to go back to talos9s");
+        let _ = std::io::stdin().read_line(&mut String::new());
+        tui::resume(terminal)?;
+        self.update_refused = Some((std::time::Instant::now(), problem));
+        Ok(())
+    }
+
     /// Take the check's answer when it is in; a failure is only logged and
     /// tried again next start
     fn poll_update_check(&mut self) {
@@ -899,6 +987,9 @@ impl App {
             if let Some(path) = self.open_in_viewer.take() {
                 self.run_viewer(terminal, &path)?;
             }
+            if std::mem::take(&mut self.update_requested) {
+                self.run_self_update(terminal)?;
+            }
             self.poll_update_check();
             self.start_update_check(crate::update::RUNNING_INTERVAL);
             self.persist_state();
@@ -933,13 +1024,7 @@ impl App {
             .args(words)
             .arg(path)
             .status();
-        crossterm::terminal::enable_raw_mode()?;
-        crossterm::execute!(
-            std::io::stdout(),
-            crossterm::terminal::EnterAlternateScreen,
-            crossterm::event::EnableMouseCapture
-        )?;
-        terminal.clear()?;
+        tui::resume(terminal)?;
         let _ = std::fs::remove_file(path);
         let problem = match status {
             Ok(s) if s.success() => None,
@@ -1039,6 +1124,11 @@ impl App {
             let yes = matches!(key.code, KeyCode::Char('y' | 'Y') | KeyCode::Enter);
             return Ok(yes.then_some(Action::Quit));
         }
+        if self.confirm_update {
+            self.confirm_update = false;
+            self.update_requested = matches!(key.code, KeyCode::Char('y' | 'Y'));
+            return Ok(None);
+        }
         if let Some(scroll) = self.help {
             self.help_key(key, scroll);
             return Ok(None);
@@ -1099,7 +1189,8 @@ impl App {
         let view = self
             .view_key_hints()
             .map(|hints| (self.pane_title.as_str(), crate::help::hint_pairs(&hints)));
-        crate::help::help_lines(view)
+        let can_update = self.self_update.is_some() && self.update.newer().is_some();
+        crate::help::help_lines(view, can_update)
     }
 
     /// The view's component, unless the dashboard is shown
@@ -1194,6 +1285,10 @@ impl App {
         };
         if into_view {
             self.focus_view();
+            return Ok(None);
+        }
+        if key.code == KeyCode::Char('U') {
+            self.ask_update();
             return Ok(None);
         }
         // q backs out like Esc, so pressing it a few times to leave a view
@@ -1351,6 +1446,17 @@ impl App {
             Some(self.quit_refused_line())
         } else if self.confirm_quit {
             Some(quit_question())
+        } else if let Some(newer) = self.update.newer().filter(|_| self.confirm_update) {
+            Some(update_question(newer))
+        } else if let Some((_, why)) = self
+            .update_refused
+            .as_ref()
+            .filter(|(at, _)| at.elapsed() < QUIT_REFUSED_SHOWN)
+        {
+            Some(Line::from(Span::styled(
+                why.clone(),
+                Style::default().fg(Color::Yellow),
+            )))
         } else if view_focused {
             self.view_key_hints()
         } else {
@@ -1428,9 +1534,10 @@ impl App {
     /// change only with the cluster
     fn scope_key(&self, item: NavMenuItem) -> String {
         match item {
-            NavMenuItem::Etcd | NavMenuItem::Certs | NavMenuItem::Lifecycle => {
-                self.cluster.cluster_key()
-            }
+            NavMenuItem::Etcd
+            | NavMenuItem::Certs
+            | NavMenuItem::Lifecycle
+            | NavMenuItem::Upgrade => self.cluster.cluster_key(),
             // Every cluster whatever is selected: moving doesn't reload
             item if item.is_all_clusters() => "all-clusters".to_string(),
             _ => self.cluster.target_key(),
@@ -1896,6 +2003,18 @@ impl App {
 
                 self.show_component(NavMenuItem::Etcd, ViewComponent::Etcd(Box::new(etcd)), true);
             }
+            Action::ShowUpgrade => {
+                self.leave_view();
+                tracing::info!("Viewing the upgrade plan");
+                let mut upgrade = crate::components::UpgradeComponent::new();
+                upgrade.set_context(self.context());
+                upgrade.set_config_path(self.config_path.clone());
+                self.show_component(
+                    NavMenuItem::Upgrade,
+                    ViewComponent::Upgrade(Box::new(upgrade)),
+                    true,
+                );
+            }
             Action::ShowProcesses(title, nodes) => {
                 self.leave_view();
                 let mut load = false;
@@ -1936,6 +2055,7 @@ impl App {
                     std::sync::Arc::clone(&self.runs),
                 );
                 operations.set_log_wrap(self.settings.log_wrap);
+                operations.set_config_path(self.config_path.clone());
                 if let Some(kind) = self.settings.operation {
                     operations.set_operation(kind);
                 }
@@ -2411,6 +2531,46 @@ mod tests {
             app.dispatch_key(key(KeyCode::Char('y'))).unwrap(),
             Some(Action::Quit)
         ));
+    }
+
+    fn app_with_newer_release() -> App {
+        let mut app = app_with_view(View::Cluster);
+        app.update.latest = Some("999.0.0".to_string());
+        app.self_update = Some(crate::update::SelfUpdate {
+            exe: "talos9s".into(),
+            updater: "talos9s-update".into(),
+        });
+        app
+    }
+
+    /// U asks first; only y says yes
+    #[test]
+    fn u_asks_before_updating() {
+        let mut app = app_with_newer_release();
+        assert!(app.dispatch_key(key(KeyCode::Char('U'))).unwrap().is_none());
+        assert!(app.confirm_update);
+        assert!(app.dispatch_key(key(KeyCode::Enter)).unwrap().is_none());
+        assert!(!app.confirm_update && !app.update_requested);
+        app.dispatch_key(key(KeyCode::Char('U'))).unwrap();
+        app.dispatch_key(key(KeyCode::Char('n'))).unwrap();
+        assert!(!app.update_requested);
+        app.dispatch_key(key(KeyCode::Char('U'))).unwrap();
+        app.dispatch_key(key(KeyCode::Char('y'))).unwrap();
+        assert!(app.update_requested);
+    }
+
+    /// Nothing to install, or nothing to install it with: U is ignored
+    #[test]
+    fn u_needs_a_newer_release_and_an_updater() {
+        let mut app = app_with_newer_release();
+        app.self_update = None;
+        app.dispatch_key(key(KeyCode::Char('U'))).unwrap();
+        assert!(!app.confirm_update);
+
+        let mut app = app_with_newer_release();
+        app.update.latest = Some("0.0.1".to_string());
+        app.dispatch_key(key(KeyCode::Char('U'))).unwrap();
+        assert!(!app.confirm_update);
     }
 
     /// Esc in the tree returns to the dashboard; a hint shows its reason

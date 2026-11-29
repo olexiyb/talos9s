@@ -77,7 +77,10 @@ fn pair_line(key: &str, label: &str, key_width: usize) -> Line<'static> {
 
 /// The overlay's lines: the view's keys (when one is shown), the menu
 /// hotkeys, the tree's and everywhere's
-pub fn help_lines(view: Option<(&str, Vec<(String, String)>)>) -> Vec<Line<'static>> {
+pub fn help_lines(
+    view: Option<(&str, Vec<(String, String)>)>,
+    can_update: bool,
+) -> Vec<Line<'static>> {
     let key_width = 16;
     let mut lines = Vec::new();
     if let Some((title, pairs)) = view {
@@ -112,6 +115,14 @@ pub fn help_lines(view: Option<(&str, Vec<(String, String)>)>) -> Vec<Line<'stat
     lines.push(section("Tree"));
     for (k, l) in TREE {
         lines.push(pair_line(k, l, key_width));
+    }
+    // Only while it acts: a newer release, and an install with an updater
+    if can_update {
+        lines.push(pair_line(
+            "<U>",
+            "update talos9s to the new release and restart",
+            key_width,
+        ));
     }
     lines.push(Line::default());
     lines.push(section("Everywhere"));
@@ -177,7 +188,7 @@ mod tests {
 
     #[test]
     fn lists_views_and_menu() {
-        let text: String = help_lines(Some(("Logs", vec![("<w>".into(), "wrap".into())])))
+        let text: String = help_lines(Some(("Logs", vec![("<w>".into(), "wrap".into())])), false)
             .iter()
             .map(|l| l.to_string() + "\n")
             .collect();

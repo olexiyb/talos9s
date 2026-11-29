@@ -107,6 +107,10 @@ fn views() -> Vec<(&'static str, Box<dyn Component>)> {
         ),
         ("etcd", Box::new(EtcdComponent::new())),
         (
+            "upgrade",
+            Box::new(crate::components::upgrade::tests::loaded()),
+        ),
+        (
             "lifecycle",
             Box::new(LifecycleComponent::new("lab".into(), None)),
         ),

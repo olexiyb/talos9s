@@ -20,7 +20,13 @@ paths:
 - `MachineService.Upgrade` is deprecated since Talos 1.13 (removal planned in
   1.18). Upgrades use `ImageService.Pull` then `LifecycleService.Upgrade`
   (streams progress and an exit code), then a separate `Reboot`
-  (see `plans/upgrades.md`).
+  (see `plans/upgrades.md`): `image_pull`, `lifecycle_upgrade` (the RPC
+  succeeds when the installer fails; the exit code is the result) and
+  `etcd_forfeit_leadership`, all on the system containerd as `talosctl
+  upgrade` does.
+- `proto/common/common.proto` is older than the 1.14 files beside it on
+  purpose: 1.14 deprecates `Metadata` fields the client reads, and prost
+  turns that into warnings. Add messages to it as needed.
 - Machine config output holds secrets: return it raw only to callers that
   mask it before keeping or showing it.
 - Hosts: `host_of` for `host:port` and URLs (`[fd00::2]:2380`); never

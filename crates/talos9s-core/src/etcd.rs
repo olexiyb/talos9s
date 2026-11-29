@@ -76,6 +76,11 @@ impl EtcdQuorum {
             .any(|m| !m.is_learner && m.has_peer_host(host))
     }
 
+    /// Whether a status named a leader
+    pub fn has_leader(&self) -> bool {
+        self.leader_id.is_some()
+    }
+
     /// Whether the member at `host` is the leader
     pub fn is_leader(&self, members: &[EtcdMemberInfo], host: &str) -> bool {
         self.leader_id.is_some_and(|leader| {

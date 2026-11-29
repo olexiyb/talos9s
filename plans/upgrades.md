@@ -1,15 +1,18 @@
 # Design: rolling Talos and Kubernetes upgrades
 
-Status: draft v2 for review · Author: Olexiy Buyanskyy · 2026-11-07
-(v1 2026-11-01; v2 adds what tuppr's code taught us and the custom logic)
+Status: Phases 1 and 2 built · 2026-11-21
+(v1 2026-11-01; v2 2026-11-07 adds what tuppr's code taught us and the
+custom logic; v3 decides the support table, tuppr coexistence and Phase 1's
+scope, and details Phase 1; v4 records what building Phase 1 changed, in
+[As built](#as-built))
 
 ## Summary
 
 talos9s upgrades Talos on a cluster's nodes one at a time, then Kubernetes,
 from the operator's machine with the operator's talosconfig. Every node is
 gated on the cluster's current state: etcd, PDBs, and the storage talos9s
-already reads (LINSTOR/DRBD, ZFS). Site logic, such as "no maya session on
-the node" or "clear ClickHouse's DNS cache after a peer moved", comes from
+already reads (LINSTOR/DRBD, ZFS). Site logic, such as "no interactive session
+on the node" or "clear ClickHouse's DNS cache after a peer moved", comes from
 the user as declarative checks or as hook programs at fixed points of the
 rollout. Every step is on screen, in a run file and in the audit log; a
 failure stops the rollout where it is, says why, and leaves the node as it
@@ -19,7 +22,7 @@ was or cordoned with the rollback command shown.
 
 Upgrades run today through [tuppr](https://github.com/home-operations/tuppr),
 an in-cluster controller (on prod: `acme-infra
-clusters/prod/platform/32-tuppr`, the olexiyb/tuppr `integration` build with
+clusters/prod/platform/32-tuppr`, a tuppr fork's `integration` build with
 seven of our PRs). It works, and the 2026-10-31 prod roll went without a
 dropped session, but:
 
@@ -93,7 +96,7 @@ carry over, with the bug each one fixed:
 | Pre-batch hooks: retried every interval until a timeout; a pass goes stale after 5 min or when the batch changes | yes | The sessions gate needs hours; a stale pass must not let a node through |
 | Post hooks run after a failure too (#682) and never change the outcome | yes | Clean-up steps must run when things went wrong |
 | Health checks wait, never fail the run (#683) | yes, with a timeout | Waiting forever unattended is fine; at a terminal, a timeout that stops and explains is better |
-| Maintenance windows, silences, notifications, metrics | silences only, opt-in | A person starts the run, so no window. Silences keep #prod-alerts quiet for planned reboots |
+| Maintenance windows, silences, notifications, metrics | silences only, opt-in | A person starts the run, so no window. Silences keep the alerts channel quiet for planned reboots |
 | `talosctl` subprocess in a Job, matched to the node's version | no | Call the Talos API directly (below); no version-matched binary |
 
 Still open in tuppr, and closed here: the control-plane race across plans
@@ -141,7 +144,7 @@ changes.
 | The cluster's Kubernetes version is supported by the target | Built-in table |
 | Each node's install image carries the schematic it runs | Machine config, ExtensionStatus |
 | Each node's configured image matches `--talos`, or the drift is allowed and shown | Machine config |
-| The target image exists for every schematic | Registry HEAD |
+| The target image exists for every schematic | Registry manifest GET |
 | No other upgrade runs: the talos9s Lease is free, no tuppr `TalosUpgrade`/`KubernetesUpgrade` active or unsuspended | Kubernetes API |
 | Every node reachable and on 1.13+ | Version API |
 | The upgrade config parses; every hook exists and is executable | Local files |
@@ -250,7 +253,8 @@ checks:
     timeout: 30m
 ```
 
-- `apiVersion`, `kind`, optional `namespace`, `name`, `labelSelector`;
+- `apiVersion`, `kind`, optional `namespace`, `objectName`, `labelSelector`
+  (`name` is the check's own name);
   every matching object must pass; a selector matching nothing fails (as
   in tuppr).
 - `expr` is CEL with `object`, plus what tuppr lacks: `now`, `node` (the
@@ -429,7 +433,7 @@ code: a Makefile target in the GitOps repo running `tofu apply`, then
 
 ## Interfaces
 
-**TUI:** `U` on a cluster opens the upgrade view: target version (prefilled
+**TUI:** `u` on a cluster opens the upgrade view: target version (prefilled
 with the newest patch, and the next minor), config file, the plan with
 check results, then progress. Keys: start (confirm), stop after step,
 resume, reorder in the plan, open a node's logs.
@@ -500,15 +504,228 @@ Recommended: 2 later; for now a person runs it. Either way, anyone can
 
 ## Phases
 
-1. **Plan and checks only** (`upgrade plan`, TUI plan view): reads
-   everything, changes nothing. Useful on its own: "is it safe to upgrade
-   now?" Includes the built-in gates and declarative checks.
+1. **Plan and checks only** (`upgrade plan` and the TUI plan view, one
+   engine): reads everything, changes nothing. Useful on its own: "is it
+   safe to upgrade now?" Includes the built-in gates, the config file and
+   declarative checks. Detailed in [Phase 1](#phase-1-in-detail).
 2. **Single-node upgrade** from Operations (stage, write, drain, reboot,
-   verify), protos vendored.
+   verify), protos vendored. Detailed in [Phase 2](#phase-2-as-built).
 3. **Rolling run:** run file, resume, Lease, settle, headless `run`.
 4. **Hooks and the config file;** port prod's hooks; silences.
 5. **Kubernetes** via upgrade-k8s.
 6. Retire tuppr on prod and lab; remove `kubernetesTalosAPIAccess`.
+
+## Phase 1 in detail
+
+Phase 1 answers "can this cluster roll to this image now, and if not, why?"
+It never writes: no Lease taken, no image pulled, no hook run, no cordon.
+
+### Verdicts
+
+Every check ends in one of three verdicts, with the reason drawn next to it:
+
+| Verdict | Means | Blocks the plan |
+|---|---|---|
+| Pass | The state says it's safe | no |
+| Fail | The state says it isn't (a resync running, a PDB at 0) | yes |
+| Unknown | Couldn't read or decide (node unreachable, a Talos minor talos9s doesn't know) | yes, with its own reason |
+
+Unknown blocks because a gate must prove safety, but it's never shown as a
+failure (CLAUDE.md principle 2): "DRBD on prod-w2: unknown (satellite pod
+not answering)", not "DRBD failed". A plan is **ready** when every check
+passes; the summary counts failures and unknowns apart.
+
+### Inputs
+
+- `--context` (as everywhere), `--talos vX.Y.Z` optional: without it the
+  expected version is the tag the machine configs name, and configs that
+  disagree are listed as drift.
+- `--upgrade-config <file>` (default `~/.talos9s/upgrades/<context>.yaml`;
+  a missing default file is fine, a missing given one is an error).
+- `--allow-drift`, `--nodes a,b` (subset), `--order a,b,...`.
+
+### Code layout
+
+| Where | What |
+|---|---|
+| `talos9s-core/src/upgrade/` | pure: `path` (upgrade path, Kubernetes support table), `image` (parse, tag swap, schematic), `order`, `config` (parse and validate the YAML), `cel` (declarative checks over JSON objects), `plan` (verdicts, aggregation, `Plan` from facts) |
+| `talos9s-tui/src/upgrade/` | I/O: `gather` (every read, each bounded), `sources` (DRBD, LINSTOR, ZFS, CNPG, tuppr, PDB state reduced to findings), `registry` (image and schematic lookups), `report` (text and JSON, the config file and its SHA-256) |
+| `talos9s-tui/src/components/upgrade.rs` | the TUI view |
+| `src/main.rs` | the `upgrade plan` subcommand (clap) |
+
+`gather` collects a `ClusterFacts` (per node: versions, configured image,
+schematic, etcd role, Kubernetes node, storage; cluster: etcd, PDBs,
+LINSTOR, CNPG, tuppr, Lease) and the core turns it into a `Plan`. That
+split makes every decision a unit test from recorded facts, and lets the
+headless command and the TUI share one engine.
+
+### Checks
+
+Plan-time checks, then the built-in gates evaluated once now, as a preview
+of the first node's gate (cluster-wide) and of each node's own gate
+(per node).
+
+| Check | Scope | Source | Reuses |
+|---|---|---|---|
+| Node reachable, on 1.13+ | node | `version` | `TalosClient::version` |
+| Upgrade path: no downgrade, no skipped minor, same major | node | built-in table (`upgrade::path`) | `core::version` parsing |
+| Kubernetes supported by the target | cluster | API server and kubelet versions, built-in table | |
+| Configured image matches `--talos`, or drift allowed and shown | node | machine config: `UnattendedInstallConfig` `installer.image` (Talos 1.14), else `machine.install.image` | `get_machine_config_for_node` |
+| Image keeps the node's extensions | node | image path vs ExtensionStatus `schematic`; when they differ, both schematics from Image Factory (`/schematics/<id>`): dropping an extension fails, adding one or changing kernel args passes | `get_extensions_for_node` |
+| Image exists | per distinct image | registry manifest GET (anonymous token for ghcr/Docker Hub), 30 s | `hyper-rustls` (as `update.rs`) |
+| No tuppr upgrade unless suspended | cluster | `TalosUpgrade`/`KubernetesUpgrade` objects (absent CRD = pass) | `kube_list` |
+| No talos9s Lease held | cluster | `kube-system/talos9s-upgrade` (absent = pass) | |
+| Config parses; hooks exist and are executable | local | config file | |
+| Cluster health (tuppr #668): nodes Ready, MachineStatus, etcd members = control plane, no learners, a leader | cluster | Kubernetes, Talos | `etcd_members`, `etcd_status_for_nodes` |
+| etcd keeps quorum without the node | control plane node | `EtcdQuorum::removal_safety` | as reboots |
+| PDBs allow evicting the node's pods | node | PDBs, pods | `check_pdb_health`, drain's pod rules |
+| DRBD: no resync, no out-of-sync toward a Primary, no StandAlone, all UpToDate | cluster + node | `/proc/drbd`, `drbdsetup` | `linstor_volumes::observe_drbd` and its issues |
+| LINSTOR satellites online | cluster | LINSTOR | `linstor::fetch_linstor` |
+| ZFS LocalPV volumes Ready | node | ZFSVolume CRs | `zfs::fetch_zfs_volumes` |
+| CNPG clusters ready (hibernated exempt) | cluster | `postgresql.cnpg.io` Clusters (absent CRD = pass) | |
+| No node cordoned or NotReady | cluster | Kubernetes nodes | |
+| Declarative checks at `pre-run`, `pre-node`, `settle` | per check | config + Kubernetes | `upgrade::cel` |
+
+Declarative checks for `after-cordon` (and `noPodsOnNode`) are listed, not
+run: before a cordon they'd fail by design. Hooks are parsed and checked
+for existence; running them is Phase 4.
+
+A source that isn't there (no LINSTOR, no ZFS, no CNPG, no tuppr) is a
+pass with "not installed", never Unknown: absence is a known state.
+
+### The support table
+
+`upgrade::path` holds, per Talos minor, the minors it upgrades from and the
+Kubernetes minors it supports, copied from Sidero's support matrix. A
+target or running minor outside the table is Unknown ("talos9s 0.5 knows
+Talos up to 1.14: update talos9s"). The table is updated in the release
+that follows a Talos minor; a unit test lists its rows so a change shows in
+review.
+
+### Declarative checks (CEL)
+
+The `cel` crate (cel-rust), if it passes `cargo deny`; it's pure, so it sits
+in talos9s-core. Variables: `object` (the redacted JSON), `now`
+(timestamp), `node` (the node's name, empty in a plan-wide check),
+`lastNodeReady` (null in Phase 1). Each object read is bounded by
+`ROW_CAP`; a selector matching nothing fails, as in tuppr. An expression
+that doesn't compile is a config error at load, not a check failure.
+
+### Headless
+
+```
+talos9s upgrade plan --context prod [--talos v1.14.6] [--upgrade-config F]
+                     [--allow-drift] [--nodes a,b] [--order a,b] [--output json]
+```
+
+Text: the node table (node, role, running, target image, order), then
+checks grouped by verdict, failures and unknowns first, each with its
+reason. `--output json` prints one JSON object (the `Plan`). Exit codes:
+0 ready, 1 a check failed, 2 only unknowns, 3 couldn't plan (context,
+config). No TUI is started; tracing goes to the log file as usual.
+
+### TUI
+
+A menu entry **Upgrade** (`u`), cluster-wide like etcd (`scope_key` is the
+cluster). The view: target version (prefilled with the configs' tag),
+config path and hash, the node table, then the checks; `Enter` on a check
+shows its detail (which objects, which replicas), `r` plans again, `y`
+copies the headless command. No start key until Phase 2.
+
+### Tests
+
+- Core: path and support rows; image parsing and tag swap (factory,
+  secureboot, custom registry, digest-pinned images refused); order;
+  config parsing errors with line numbers; CEL with `now` and selectors;
+  verdict aggregation and exit codes.
+- Plan from recorded facts: the 2026-10-17 and 2026-10-31 DRBD states fail,
+  a healthy cluster passes, an unreachable node is Unknown, not Fail.
+- TUI: `TestBackend` drawing, `layout_tests` entry, key line widths.
+- Live (ignored): `TALOS9S_LIVE_CONTEXT=lab cargo test live_upgrade_plan
+  -- --ignored --nocapture`; no false positives: start a resync, see Fail,
+  let it finish, see Pass.
+
+## As built
+
+What building Phase 1 changed from the spec above (2026-11-19):
+
+- **Hotkey `u`, not `U`.** Free lowercase letters come first
+  (`.claude/rules/key-bindings.md`); uppercase in the tree means the
+  across-nodes version of a view.
+- **No `Enter` detail.** The detail pane under the checks always shows the
+  selected check's reason and details, then what runs later and what's
+  turned off.
+- **Install image in Talos 1.14** is in an `UnattendedInstallConfig`
+  document (`installer.image`); `machine.install` is gone there. Both are
+  read; only that field is kept (the config holds secrets).
+- **Schematic check compares contents, not IDs.** On a 4-node cluster every
+  node's configured image named another schematic than the running one;
+  Image Factory showed it lacked an extension the nodes run (`mdadm`). An
+  ID mismatch alone would also fail intended changes, so the plan reads
+  both schematics: an extension dropped fails, anything else passes with
+  what changes, Image Factory unreachable is unknown.
+- **Image check is a manifest GET, 30 s.** Image Factory doesn't answer
+  HEAD for `metal-installer` images (it hangs), and builds an image on its
+  first request.
+- **tuppr suspends by annotation.** Its CRD
+  (`tuppr.home-operations.com/v1alpha1`) has no suspend field; the
+  `tuppr.home-operations.com/suspend: "true"` annotation on the object is
+  the switch. A `TalosUpgrade` without it fails the plan, whatever its
+  phase; a `KubernetesUpgrade` without it only while it runs
+  (HealthChecking … PostHook).
+- **ZFS: volumes, not pools.** ZFSNode carries capacity only, no pool
+  health; the check is every ZFSVolume `Ready` (no status yet is new, not
+  broken).
+- **Declarative checks name an object with `objectName`**, since `name` is
+  the check's. `node` in an expression makes it one verdict per rolling
+  node.
+- **Roster** from the Kubernetes nodes (name, InternalIP, role label), the
+  etcd members when Kubernetes can't be read.
+- **Not done yet:** the `live_upgrade_plan` ignored test (the plan was run
+  live by hand on two clusters instead), the "resync started → Fail →
+  finished → Pass" round trip, and the per-node split of cluster-wide
+  checks (DRBD, PDBs report node-tagged findings in one check).
+
+## Phase 2 as built
+
+One node, from the Operations view (`o`, operation 6, a node only), in the
+existing operations engine: one run per context, a run file, the audit
+log, cancel between steps (2026-11-21).
+
+- **Target.** The dialog plans for the node alone (`--nodes <node>`): the
+  cluster-wide checks and that node's. Without more, the target is the
+  image its machine config names. `t` types a version, which plans as
+  `--talos <v> --allow-drift`: the tag is swapped, the drift is shown. A
+  node already on the target has nothing to upgrade, said as that, not as a
+  failure.
+- **Gate.** `y` is refused unless the plan lets the node roll
+  (`Plan::node_target`): any failed or unknown check stops it. The run
+  plans again first and stops when the plan fails or names another image
+  than the one confirmed.
+- **Steps.** plan → `ImageService.Pull` (system containerd) →
+  `LifecycleService.Upgrade` (the installer's output goes to the run file;
+  a non-zero exit code fails, the node unchanged) → etcd quorum → drain
+  blockers → cordon → drain (the dialog's drain options) →
+  `EtcdForfeitLeadership` (control plane, best effort) → reboot → Ready
+  with a new boot ID → the Talos version is the target (errors count as
+  "still starting" for 5 min; another version is "booted the version it
+  ran before") → control plane: every etcd member healthy → uncordon.
+- **Stops.** Before the write: nothing changed. After the write and before
+  the reboot (a drain that fails, a cancel): the node is uncordoned as for
+  a reboot, and the message says the new version boots at its next reboot.
+  After the reboot: the node stays cordoned with what didn't hold.
+- **Protos.** `machine/image.proto` and `machine/lifecycle.proto` from
+  Talos v1.14.5; `common.proto` gained only `ContainerdInstance` and
+  `NS_TALOSCONTAINERS` (the full 1.14 file deprecates fields the client
+  reads).
+- **Image Factory builds on the first request.** A version nobody pulled
+  yet makes the registry check time out (unknown, with that hint); a few
+  minutes later it passes.
+
+Not in this phase: several nodes, the Lease, resume, settle after the
+node, hooks at their points, a headless `run`, LINSTOR and DRBD in the
+verify (the plan checks them before the node; the rolling run adds the
+wait after it).
 
 ## Decided
 
@@ -535,14 +752,20 @@ Recommended: 2 later; for now a person runs it. Either way, anyone can
    doesn't fit "converges or errors". tofu writes the intent, talos9s
    carries it out ([Integration](#integration-with-config-tools)); `attach`
    covers watching a run started elsewhere.
+4. **Support table** (2026-11-19): built into talos9s-core and updated in
+   releases, not generated from Talos machinery's Go data: no build step,
+   reviewable rows; an unknown minor is Unknown, never a guess.
+5. **tuppr coexistence** (2026-11-19): the plan refuses while any
+   `TalosUpgrade` isn't suspended or an unsuspended `KubernetesUpgrade`
+   runs. An armed tuppr could start a roll in the middle of ours (see
+   [As built](#as-built)).
+6. **Phase 1 scope** (2026-11-19): the headless `upgrade plan` and the TUI
+   view together, on one engine, with the config file and declarative CEL
+   checks.
 
 ## Open questions
 
 1. **Settle scope:** all DRBD resyncs cluster-wide, or only those touching
    the node just upgraded?
-2. **Support table:** built in and updated with releases, or Talos
-   machinery's data via a small build step?
-3. **Worker batches** (tuppr's `parallelism`): worth it for our sizes, or
+2. **Worker batches** (tuppr's `parallelism`): worth it for our sizes, or
    always one at a time?
-4. **Coexistence with tuppr:** refuse while any `TalosUpgrade` isn't
-   suspended, or only while one is active?

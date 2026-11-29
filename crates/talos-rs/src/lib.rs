@@ -100,6 +100,9 @@ pub use client::{
     NodeTimeInfo,
     ProcessInfo,
     ProcessState,
+    // Upgrade types
+    PullProgress,
+    PullStatus,
     // Operation types
     RebootMode,
     RebootResult,
@@ -114,10 +117,11 @@ pub use config::{Context, TalosConfig};
 pub use error::TalosError;
 pub use talosctl::{
     DiscoveryMember, DiskInfo, EtcdSpecInfo, ExtensionInfo, GenConfigResult, InsecureApplyResult,
-    KubeSpanPeerStatus, KubeSpanSettings, MachineConfigText, NodeNetworkInfo, TailscaleLink,
-    VolumeStatus, apply_config_insecure, gen_config, get_discovery_members_with_retry,
-    get_disks_for_node, get_disks_insecure, get_etcd_spec_for_node, get_extensions_for_node,
-    get_kubespan_peers_for_node, get_kubespan_settings_for_node, get_machine_config_for_node,
-    get_machine_config_text_for_node, get_node_network_info, get_volume_key_types_for_node,
+    KubeSpanPeerStatus, KubeSpanSettings, MachineConfigText, MachineStatusInfo, NodeNetworkInfo,
+    TailscaleLink, VolumeStatus, apply_config_insecure, gen_config,
+    get_discovery_members_with_retry, get_disks_for_node, get_disks_insecure,
+    get_etcd_spec_for_node, get_extensions_for_node, get_kubespan_peers_for_node,
+    get_kubespan_settings_for_node, get_machine_config_for_node, get_machine_config_text_for_node,
+    get_machine_status_for_node, get_node_network_info, get_volume_key_types_for_node,
     get_volume_status_for_node, get_volume_status_insecure, is_kubespan_enabled_for_node,
 };

@@ -1277,6 +1277,113 @@ impl TalosClient {
         })
     }
 
+    /// The node's system containerd, where Talos keeps its own images (the
+    /// installer among them), as `talosctl upgrade` uses by default
+    fn system_containerd() -> crate::proto::common::ContainerdInstance {
+        use crate::proto::common::{ContainerDriver, ContainerdNamespace};
+        crate::proto::common::ContainerdInstance {
+            driver: ContainerDriver::Containerd as i32,
+            namespace: ContainerdNamespace::NsSystem as i32,
+        }
+    }
+
+    /// Pull `image` into the node's system containerd (`ImageService.Pull`,
+    /// Talos 1.13+). Doesn't change the node. `progress` gets each layer
+    /// update; the result is the name the image was stored under.
+    pub async fn image_pull(
+        &self,
+        image: &str,
+        mut progress: impl FnMut(PullProgress) + Send,
+    ) -> Result<String, TalosError> {
+        use crate::proto::machine::image_service_client::ImageServiceClient;
+        use crate::proto::machine::image_service_pull_response::Response;
+        use crate::proto::machine::{ImageServicePullRequest, image_service_pull_layer_progress};
+
+        let mut client = ImageServiceClient::new(self.channel.clone());
+        let request = self.with_nodes(Request::new(ImageServicePullRequest {
+            containerd: Some(Self::system_containerd()),
+            image_ref: image.to_string(),
+        }));
+        let mut stream = client.pull(request).await?.into_inner();
+        let mut name = None;
+        while let Some(message) = stream.next().await {
+            match message?.response {
+                Some(Response::Name(n)) => name = Some(n),
+                Some(Response::PullProgress(p)) => {
+                    use image_service_pull_layer_progress::Status;
+                    let layer = p.progress.unwrap_or_default();
+                    progress(PullProgress {
+                        layer: p.layer_id,
+                        status: match Status::try_from(layer.status) {
+                            Ok(Status::Downloading) => PullStatus::Downloading,
+                            Ok(Status::DownloadComplete) => PullStatus::Downloaded,
+                            Ok(Status::Extracting) => PullStatus::Extracting,
+                            Ok(Status::ExtractComplete) => PullStatus::Extracted,
+                            Ok(Status::AlreadyExists) => PullStatus::AlreadyExists,
+                            Err(_) => PullStatus::Unknown,
+                        },
+                        offset: u64::try_from(layer.offset).unwrap_or(0),
+                        total: u64::try_from(layer.total).unwrap_or(0),
+                    });
+                }
+                None => {}
+            }
+        }
+        name.ok_or_else(|| TalosError::Unexpected("the pull ended without naming the image".into()))
+    }
+
+    /// Write `image` to the node's inactive boot partition
+    /// (`LifecycleService.Upgrade`, Talos 1.13+). The node keeps running
+    /// its version until it reboots. `message` gets the installer's output;
+    /// the result is its exit code: the RPC succeeds even when the
+    /// installer fails, so non-zero is the failure.
+    pub async fn lifecycle_upgrade(
+        &self,
+        image: &str,
+        mut message: impl FnMut(&str) + Send,
+    ) -> Result<i32, TalosError> {
+        use crate::proto::machine::lifecycle_service_client::LifecycleServiceClient;
+        use crate::proto::machine::lifecycle_service_install_progress::Response;
+        use crate::proto::machine::{InstallArtifactsSource, LifecycleServiceUpgradeRequest};
+
+        let mut client = LifecycleServiceClient::new(self.channel.clone());
+        let request = self.with_nodes(Request::new(LifecycleServiceUpgradeRequest {
+            containerd: Some(Self::system_containerd()),
+            source: Some(InstallArtifactsSource {
+                image_name: image.to_string(),
+            }),
+        }));
+        let mut stream = client.upgrade(request).await?.into_inner();
+        let mut exit_code = None;
+        while let Some(response) = stream.next().await {
+            match response?.progress.and_then(|p| p.response) {
+                Some(Response::Message(text)) => message(&text),
+                Some(Response::ExitCode(code)) => exit_code = Some(code),
+                None => {}
+            }
+        }
+        exit_code
+            .ok_or_else(|| TalosError::Unexpected("the upgrade ended without an exit code".into()))
+    }
+
+    /// Ask the node's etcd member to hand leadership to another member
+    /// (`EtcdForfeitLeadership`); a member that isn't the leader does
+    /// nothing. The new leader's name, when the node reports one.
+    pub async fn etcd_forfeit_leadership(&self) -> Result<Option<String>, TalosError> {
+        use crate::proto::machine::EtcdForfeitLeadershipRequest;
+
+        let mut client = self.machine_client();
+        let request = self.with_nodes(Request::new(EtcdForfeitLeadershipRequest {}));
+        let response = client.etcd_forfeit_leadership(request).await?;
+        Ok(response
+            .into_inner()
+            .messages
+            .into_iter()
+            .next()
+            .map(|m| m.member)
+            .filter(|m| !m.is_empty()))
+    }
+
     /// Shut the node down (power off). Talos cordons and drains the node
     /// itself first, unless `force`.
     pub async fn shutdown(&self, force: bool) -> Result<RebootResult, TalosError> {
@@ -1359,6 +1466,26 @@ pub struct ContainerInfo {
     pub pid: u32,
     /// e.g. `RUNNING`, `CONTAINER_RUNNING`, `CONTAINER_EXITED`, `SANDBOX_READY`
     pub status: String,
+}
+
+/// One layer's progress in an image pull
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PullProgress {
+    pub layer: String,
+    pub status: PullStatus,
+    /// Bytes done and in all; 0 when the node doesn't say
+    pub offset: u64,
+    pub total: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PullStatus {
+    Downloading,
+    Downloaded,
+    Extracting,
+    Extracted,
+    AlreadyExists,
+    Unknown,
 }
 
 /// Reboot mode

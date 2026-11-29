@@ -47,6 +47,8 @@ crossterm = "0.29"
 serde = { version = "1", features = ["derive"] }
 serde-saphyr = "2"
 serde_json = "1"
+# Declarative upgrade checks (CEL expressions over Kubernetes objects)
+cel = { version = "0.16", default-features = false, features = ["chrono", "regex"] }
 base64 = "0.23"
 
 # CLI
@@ -141,6 +143,8 @@ description = "A terminal UI for managing and monitoring Talos Linux Kubernetes 
 
 [dependencies]
 talos9s-tui.workspace = true
+talos9s-core.workspace = true
+talos-rs.workspace = true
 clap.workspace = true
 tokio.workspace = true
 color-eyre.workspace = true

@@ -27,6 +27,7 @@ helpers).
 | `version` | `is_newer`, `check_due` (update check) |
 | `pod_logs` | which containers' logs to read for a workload, pod or container (`log_sources`), merging timestamped lines (`merge_logs`) |
 | `kubernetes` | any object's status (`status`, `is_problem`), Flux and Argo CD details (`flux_info`), search (`Query`), redaction (`redact`), the cross-cluster YAML diff (`for_compare`, `diff_lines`), `printable`, kinds across clusters (`merge_kinds`) |
+| `upgrade` | Talos upgrade plans (`plans/upgrades.md`): `path` (version support table, upgrade path), `image` (installer images, schematics, registry challenges), `order`, `config` (the upgrade config file), `cel` (declarative checks), `plan` (facts in, `Plan` with Pass/Fail/Unknown checks out) |
 | `workloads` | workload and pod health (`PodFacts::issue`, `pod_health`), pod → workload (`pod_workload`, `place_pods`, `pod_owner`), the nodes of failures, the Workloads rows (`list_rows`, `pod_rows` + `PodSort`, `focus_rows`) and summary; detail pane helpers (`workload_pods`, `state_text`, `latest_event`, copied commands) |
 
 If logic in the TUI can be tested without a terminal or a cluster, it belongs

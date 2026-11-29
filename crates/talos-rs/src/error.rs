@@ -49,6 +49,10 @@ pub enum TalosError {
     #[error("Connection failed: {0}")]
     Connection(String),
 
+    /// The node answered, but not with what the call needs
+    #[error("{0}")]
+    Unexpected(String),
+
     /// No home directory found
     #[error("Could not determine home directory")]
     NoHomeDirectory,

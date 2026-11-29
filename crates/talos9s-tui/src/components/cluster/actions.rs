@@ -318,6 +318,7 @@ impl ClusterComponent {
             NavMenuItem::Dashboard => Some(Action::ShowDashboard),
             NavMenuItem::Logs => self.logs_action(None),
             NavMenuItem::Etcd => Some(Action::ShowEtcd),
+            NavMenuItem::Upgrade => Some(Action::ShowUpgrade),
             NavMenuItem::Network => self.network_action(),
             NavMenuItem::KubeSpan => self.kubespan_action(),
             NavMenuItem::Disks => self.storage_action(StorageViewMode::Disks),

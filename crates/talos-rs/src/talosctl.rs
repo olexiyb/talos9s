@@ -88,6 +88,9 @@ pub struct MachineConfigInfo {
     /// The cluster's pod networks (`cluster.network.podSubnets` of the
     /// config in effect); empty when the config doesn't say
     pub pod_subnets: Vec<String>,
+    /// Installer image of the config in effect (`UnattendedInstallConfig`
+    /// or `machine.install.image`): what an upgrade installs
+    pub install_image: Option<String>,
 }
 
 /// A node's machine config documents, as text
@@ -622,6 +625,57 @@ fn parse_etcd_spec_yaml(yaml_str: &str) -> Result<EtcdSpecInfo, TalosError> {
     })
 }
 
+/// MachineStatus of a node: its stage and whether it's ready
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MachineStatusInfo {
+    /// e.g. `running`, `booting`, `upgrading`
+    pub stage: String,
+    pub ready: bool,
+    /// Unmet conditions as `name: reason`
+    pub unmet: Vec<String>,
+}
+
+/// Executes: `talosctl -n <node> get machinestatus -o yaml`
+pub async fn get_machine_status_for_node(
+    context: Option<&str>,
+    node_ip: &str,
+    config_path: Option<&str>,
+) -> Result<MachineStatusInfo, TalosError> {
+    let output = get_resource_yaml(context, node_ip, config_path, &["machinestatus"]).await?;
+    parse_machine_status_yaml(&output)
+}
+
+fn parse_machine_status_yaml(yaml_str: &str) -> Result<MachineStatusInfo, TalosError> {
+    let spec = yaml_specs(yaml_str).next().ok_or_else(|| {
+        TalosError::ConfigInvalid("no MachineStatus in talosctl output".to_string())
+    })?;
+    let status = spec.get("status");
+    let unmet = status
+        .and_then(|s| s.get("unmetConditions"))
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|c| {
+            let field = |k: &str| c.get(k).and_then(scalar_to_string).unwrap_or_default();
+            match (field("name"), field("reason")) {
+                (name, reason) if reason.is_empty() => name,
+                (name, reason) => format!("{name}: {reason}"),
+            }
+        })
+        .collect();
+    Ok(MachineStatusInfo {
+        stage: spec
+            .get("stage")
+            .and_then(scalar_to_string)
+            .unwrap_or_default(),
+        ready: status
+            .and_then(|s| s.get("ready"))
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+        unmet,
+    })
+}
+
 /// Get KubeSpan peer status for a node in `context` (async, with timeout)
 pub async fn get_kubespan_peers_for_node(
     context: Option<&str>,
@@ -1058,6 +1112,7 @@ fn parse_machine_config_yaml(yaml_str: &str) -> Result<MachineConfigInfo, TalosE
             staged_differs: false,
             machine_type,
             pod_subnets: Vec::new(),
+            install_image: None,
         };
         let spec = doc.get("spec").and_then(|s| s.as_str()).map(str::to_string);
 
@@ -1085,11 +1140,30 @@ fn parse_machine_config_yaml(yaml_str: &str) -> Result<MachineConfigInfo, TalosE
             .as_deref()
             .map(pod_subnets_of)
             .unwrap_or_default();
+        info.install_image = active_spec.as_deref().and_then(install_image_of);
         return Ok(info);
     }
     fallback.ok_or_else(|| {
         TalosError::Connection("no machineconfig document with a version found".to_string())
     })
+}
+
+/// The installer image of a machine config (the `spec` text of its
+/// resource): an `UnattendedInstallConfig` document's `installer.image`
+/// (Talos 1.14), else v1alpha1's `machine.install.image`. Only this field
+/// is kept.
+fn install_image_of(config: &str) -> Option<String> {
+    let docs: Vec<serde_json::Value> = resource_documents(config).collect();
+    let text = |v: &serde_json::Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_string);
+    docs.iter()
+        .find_map(|doc| {
+            (doc.get("kind")?.as_str()? == "UnattendedInstallConfig")
+                .then(|| doc.pointer("/installer/image").and_then(text))?
+        })
+        .or_else(|| {
+            docs.iter()
+                .find_map(|doc| doc.pointer("/machine/install/image").and_then(text))
+        })
 }
 
 /// The pod networks of a machine config (the `spec` text of its resource,
@@ -1276,6 +1350,15 @@ mod tests {
             config(persistent_hostname),
             config("lab1")
         )
+    }
+
+    #[test]
+    fn parses_machine_status() {
+        let yaml = "node: 192.0.2.11\nmetadata:\n    namespace: runtime\n    type: MachineStatuses.runtime.talos.dev\n    id: machine\nspec:\n    stage: running\n    status:\n        ready: false\n        unmetConditions:\n            - name: nodeReady\n              reason: node not ready\n";
+        let status = parse_machine_status_yaml(yaml).unwrap();
+        assert_eq!(status.stage, "running");
+        assert!(!status.ready);
+        assert_eq!(status.unmet, ["nodeReady: node not ready"]);
     }
 
     #[test]
@@ -1938,6 +2021,30 @@ spec:
         assert!(parse_volume_status_yaml("").is_empty());
         assert!(parse_volume_status_yaml("\n---\n\n---\n").is_empty());
         assert!(parse_volume_status_yaml(": : :").is_empty());
+    }
+
+    #[test]
+    fn install_image_comes_from_the_active_config() {
+        let resource = |id: &str, tag: &str| {
+            format!(
+                "node: 192.0.2.11\nmetadata:\n    id: {id}\n    version: 3\nspec: |\n    version: v1alpha1\n    machine:\n        token: secret\n        install:\n            disk: /dev/sda\n            image: ghcr.io/siderolabs/installer:{tag}\n"
+            )
+        };
+        let output = format!(
+            "{}---\n{}",
+            resource("persistent", "v1.14.6"),
+            resource("v1alpha1", "v1.13.4")
+        );
+        let info = parse_machine_config_yaml(&output).unwrap();
+        assert_eq!(
+            info.install_image.as_deref(),
+            Some("ghcr.io/siderolabs/installer:v1.13.4")
+        );
+        assert!(info.staged_differs);
+        assert_eq!(
+            install_image_of("version: v1alpha1\nmachine:\n    type: worker\n"),
+            None
+        );
     }
 
     #[test]
