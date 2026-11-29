@@ -243,7 +243,7 @@ pub fn extract_timestamp(line: &str) -> (String, i64, &str) {
                         let rest_start = space_pos + 2 + time_end;
                         let rest = line[rest_start..].trim();
                         let short_ts = extract_time_part(time_part);
-                        let sort_key = klog_sort_key(date_part, time_part, chrono::Utc::now())
+                        let sort_key = klog_sort_key(date_part, time_part, jiff::Timestamp::now())
                             .unwrap_or_else(|| time_to_sort_key(time_part));
                         return (short_ts, sort_key, rest);
                     }
@@ -409,18 +409,20 @@ pub fn extract_time_part(ts: &str) -> String {
 /// (taken as UTC), and falls back to time-only (HHMMSS) if no date is
 /// found. Invalid dates (month 13) fall back too, never panic.
 pub fn time_to_sort_key(ts: &str) -> i64 {
-    use chrono::{DateTime, NaiveDateTime};
     let ts = ts.trim();
-    if let Ok(t) = DateTime::parse_from_rfc3339(ts) {
-        return t.timestamp();
+    if let Ok(t) = ts.parse::<jiff::Timestamp>() {
+        return t.as_second();
     }
     for format in [
         "%Y-%m-%dT%H:%M:%S%.f",
         "%Y-%m-%d %H:%M:%S%.f",
         "%Y/%m/%d %H:%M:%S%.f",
     ] {
-        if let Ok((t, _)) = NaiveDateTime::parse_and_remainder(ts, format) {
-            return t.and_utc().timestamp();
+        if let Ok((t, _)) = jiff::fmt::strtime::BrokenDownTime::parse_prefix(format, ts)
+            && let Ok(t) = t.to_datetime()
+            && let Ok(t) = t.to_zoned(jiff::tz::TimeZone::UTC)
+        {
+            return t.timestamp().as_second();
         }
     }
 
@@ -434,25 +436,27 @@ pub fn time_to_sort_key(ts: &str) -> i64 {
 /// no year: the current one, or last year for a date that would be
 /// ahead of `now` (a December line read in January). `None` for an
 /// invalid date.
-pub fn klog_sort_key(mmdd: &str, time: &str, now: chrono::DateTime<chrono::Utc>) -> Option<i64> {
-    use chrono::{Datelike, NaiveDate, NaiveTime};
-    let month: u32 = mmdd.get(0..2)?.parse().ok()?;
-    let day: u32 = mmdd.get(2..4)?.parse().ok()?;
-    let time = NaiveTime::parse_from_str(time, "%H:%M:%S%.f").ok()?;
-    let at = |year| {
-        Some(
-            NaiveDate::from_ymd_opt(year, month, day)?
-                .and_time(time)
-                .and_utc(),
-        )
+pub fn klog_sort_key(mmdd: &str, time: &str, now: jiff::Timestamp) -> Option<i64> {
+    use jiff::tz::TimeZone;
+    let month: i8 = mmdd.get(0..2)?.parse().ok()?;
+    let day: i8 = mmdd.get(2..4)?.parse().ok()?;
+    let time = jiff::civil::Time::strptime("%H:%M:%S%.f", time).ok()?;
+    let at = |year: i16| {
+        jiff::civil::Date::new(year, month, day)
+            .ok()?
+            .to_datetime(time)
+            .to_zoned(TimeZone::UTC)
+            .ok()
+            .map(|t| t.timestamp())
     };
-    let this_year = at(now.year())?;
-    let t = if this_year > now + chrono::Duration::days(1) {
-        at(now.year() - 1)?
+    let year = now.to_zoned(TimeZone::UTC).year();
+    let this_year = at(year)?;
+    let t = if this_year > now.checked_add(jiff::SignedDuration::from_hours(24)).ok()? {
+        at(year - 1)?
     } else {
         this_year
     };
-    Some(t.timestamp())
+    Some(t.as_second())
 }
 
 /// Convert Unix timestamp to (HH:MM:SS, sort_key)
@@ -812,13 +816,10 @@ mod tests {
 
     #[test]
     fn klog_dates_take_the_year_they_were_written() {
-        use chrono::TimeZone;
-        let jan_2 = chrono::Utc.with_ymd_and_hms(2027, 1, 2, 0, 0, 0).unwrap();
+        let jan_2: jiff::Timestamp = "2027-01-02T00:00:00Z".parse().unwrap();
         let dec_31 = klog_sort_key("1231", "23:59:00.5", jan_2).unwrap();
-        let expected = chrono::Utc
-            .with_ymd_and_hms(2026, 12, 31, 23, 59, 0)
-            .unwrap();
-        assert_eq!(dec_31, expected.timestamp());
+        let expected: jiff::Timestamp = "2026-12-31T23:59:00Z".parse().unwrap();
+        assert_eq!(dec_31, expected.as_second());
         let jan_1 = klog_sort_key("0101", "10:00:00", jan_2).unwrap();
         assert!(jan_1 > dec_31);
         assert_eq!(klog_sort_key("1301", "10:00:00", jan_2), None);

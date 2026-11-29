@@ -149,7 +149,7 @@ pub(super) fn service_symbol(s: &ServiceInfo) -> (&'static str, Style) {
 
 /// Format an uptime in seconds, e.g. "5d 17h"
 pub(super) fn format_uptime(secs: u64) -> String {
-    talos9s_core::format_duration_detailed(chrono::Duration::seconds(
+    talos9s_core::format_duration_detailed(jiff::SignedDuration::from_secs(
         i64::try_from(secs).unwrap_or(i64::MAX),
     ))
 }
@@ -158,7 +158,7 @@ pub(super) fn format_uptime(secs: u64) -> String {
 /// The dashboard's "Diag:" line: what the last diagnostics run found
 pub(super) fn diagnostics_line(summary: &DiagnosticsSummary) -> Line<'static> {
     let age = talos9s_core::format_duration_human(
-        chrono::Duration::from_std(summary.checked_at.elapsed()).unwrap_or_default(),
+        jiff::SignedDuration::try_from(summary.checked_at.elapsed()).unwrap_or_default(),
     );
     let mut spans = vec![Span::styled(" Diag:   ", Style::default().dim())];
     if summary.failures.is_empty() && summary.warnings.is_empty() {

@@ -579,8 +579,8 @@ fn cert_to_item(cert: &CertificateInfo) -> SecurityItem {
             "Subject: {}\nIssuer: {}\nNot Before: {}\nNot After: {}\nDays Remaining: {}\nIs CA: {}",
             cert.subject,
             cert.issuer,
-            cert.not_before.format("%Y-%m-%d %H:%M:%S UTC"),
-            cert.not_after.format("%Y-%m-%d %H:%M:%S UTC"),
+            cert.not_before.strftime("%Y-%m-%d %H:%M:%S UTC"),
+            cert.not_after.strftime("%Y-%m-%d %H:%M:%S UTC"),
             cert.days_remaining,
             if cert.is_ca { "Yes" } else { "No" }
         )),

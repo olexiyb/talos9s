@@ -14,7 +14,7 @@ use crate::components::diagnostics::k8s::{
     drain_node_with_progress, drain_preview, get_node_boot_id, pods_to_wait_for, uncordon_node,
     wait_for_node_ready,
 };
-use chrono::Utc;
+use jiff::Timestamp;
 use kube::Client;
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -215,7 +215,7 @@ pub async fn fetch_node_facts(
         async move {
             match tokio::time::timeout(PROBE_TIMEOUT, client.system_stat()).await {
                 Ok(Ok(stats)) => {
-                    let now = Utc::now().timestamp().max(0).unsigned_abs();
+                    let now = Timestamp::now().as_second().max(0).unsigned_abs();
                     let boot = stats.first().map_or(now, |s| s.boot_time);
                     TalosState::Up(now.saturating_sub(boot))
                 }
@@ -679,7 +679,7 @@ impl Recorder {
         if let Ok(mut f) = self.file.lock()
             && let Some(f) = f.as_mut()
         {
-            let _ = f.write_all(format_line(Utc::now(), &text).as_bytes());
+            let _ = f.write_all(format_line(Timestamp::now(), &text).as_bytes());
             let _ = f.flush();
         }
     }
@@ -692,7 +692,7 @@ impl Recorder {
 
     fn finish(&self, status: RunStatus, message: &str) {
         let end = RunEnd {
-            finished: Utc::now(),
+            finished: Timestamp::now(),
             status,
             message: Some(mask(message)),
         };
@@ -757,7 +757,7 @@ pub fn start(
                 )
             })
             .collect(),
-        started: Utc::now(),
+        started: Timestamp::now(),
     };
     let path = dir.join(file_name(&header));
     let file = create_private(dir, &path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -1850,7 +1850,7 @@ mod tests {
             nodes: vec!["lab2".into()],
             operation: "Reboot".into(),
             commands: Vec::new(),
-            started: Utc::now(),
+            started: Timestamp::now(),
         };
         let progress = Arc::new(Mutex::new(Progress {
             total: 4,
@@ -1895,11 +1895,7 @@ mod tests {
     /// The pane shows the output and the end as lines with times
     #[test]
     fn output_for_the_pane() {
-        let t = |s: &str| {
-            chrono::DateTime::parse_from_rfc3339(s)
-                .unwrap()
-                .with_timezone(&Utc)
-        };
+        let t = |s: &str| s.parse::<Timestamp>().unwrap();
         let header = RunHeader {
             context: "lab".into(),
             target: "lab2".into(),

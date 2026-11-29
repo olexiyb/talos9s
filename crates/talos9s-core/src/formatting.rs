@@ -3,7 +3,7 @@
 //! Provides functions for formatting bytes, durations, percentages,
 //! and other common data types for user display.
 
-use chrono::Duration;
+use jiff::SignedDuration as Duration;
 
 // Byte size constants
 const KB: u64 = 1024;
@@ -99,15 +99,15 @@ pub fn format_bytes_compact(bytes: u64) -> String {
 ///
 /// ```
 /// use talos9s_core::formatting::format_duration_human;
-/// use chrono::Duration;
+/// use jiff::SignedDuration as Duration;
 ///
-/// assert_eq!(format_duration_human(Duration::seconds(30)), "30s");
-/// assert_eq!(format_duration_human(Duration::minutes(5)), "5m");
-/// assert_eq!(format_duration_human(Duration::hours(2)), "2h");
-/// assert_eq!(format_duration_human(Duration::days(3)), "3d");
+/// assert_eq!(format_duration_human(Duration::from_secs(30)), "30s");
+/// assert_eq!(format_duration_human(Duration::from_mins(5)), "5m");
+/// assert_eq!(format_duration_human(Duration::from_hours(2)), "2h");
+/// assert_eq!(format_duration_human(Duration::from_hours(3 * 24)), "3d");
 /// ```
 pub fn format_duration_human(duration: Duration) -> String {
-    format_secs_human(duration.num_seconds().unsigned_abs())
+    format_secs_human(duration.as_secs().unsigned_abs())
 }
 
 /// [`format_duration_human`] for a number of seconds: `45s`, `3m`, `2h`, `5d`
@@ -131,7 +131,7 @@ pub fn format_secs_human(secs: u64) -> String {
 ///
 /// Shows multiple units for longer durations (e.g., "2d 5h").
 pub fn format_duration_detailed(duration: Duration) -> String {
-    let total_secs = duration.num_seconds().abs();
+    let total_secs = duration.as_secs().abs();
 
     if total_secs < 60 {
         format!("{total_secs}s")
@@ -311,19 +311,19 @@ mod tests {
 
     #[test]
     fn test_format_duration_human() {
-        assert_eq!(format_duration_human(Duration::seconds(30)), "30s");
-        assert_eq!(format_duration_human(Duration::seconds(90)), "1m");
-        assert_eq!(format_duration_human(Duration::minutes(5)), "5m");
-        assert_eq!(format_duration_human(Duration::hours(2)), "2h");
-        assert_eq!(format_duration_human(Duration::days(3)), "3d");
+        assert_eq!(format_duration_human(Duration::from_secs(30)), "30s");
+        assert_eq!(format_duration_human(Duration::from_secs(90)), "1m");
+        assert_eq!(format_duration_human(Duration::from_mins(5)), "5m");
+        assert_eq!(format_duration_human(Duration::from_hours(2)), "2h");
+        assert_eq!(format_duration_human(Duration::from_hours(3 * 24)), "3d");
     }
 
     #[test]
     fn test_format_duration_detailed() {
-        assert_eq!(format_duration_detailed(Duration::seconds(30)), "30s");
-        assert_eq!(format_duration_detailed(Duration::seconds(90)), "1m 30s");
-        assert_eq!(format_duration_detailed(Duration::minutes(65)), "1h 5m");
-        assert_eq!(format_duration_detailed(Duration::hours(25)), "1d 1h");
+        assert_eq!(format_duration_detailed(Duration::from_secs(30)), "30s");
+        assert_eq!(format_duration_detailed(Duration::from_secs(90)), "1m 30s");
+        assert_eq!(format_duration_detailed(Duration::from_mins(65)), "1h 5m");
+        assert_eq!(format_duration_detailed(Duration::from_hours(25)), "1d 1h");
     }
 
     #[test]

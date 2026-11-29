@@ -2,7 +2,6 @@
 //!
 //! Provides persistent logging of all node operations for compliance and debugging.
 
-use chrono::Local;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
@@ -102,7 +101,7 @@ impl AuditLogger {
         // Format: [timestamp] [cluster] [user] [operation] [node] [result] details
         let line = format!(
             "[{}] [{}] [{}] [{}] [{}] [{}] {}\n",
-            Local::now().format("%Y-%m-%d %H:%M:%S"),
+            jiff::Zoned::now().strftime("%Y-%m-%d %H:%M:%S"),
             self.cluster,
             self.user,
             one_line(operation),

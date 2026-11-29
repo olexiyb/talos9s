@@ -43,15 +43,11 @@ pub fn service_time(line: &str) -> std::borrow::Cow<'_, str> {
     let mut parts = line.splitn(3, ' ');
     if let (Some(date), Some(time)) = (parts.next(), parts.next())
         && let Ok(t) =
-            chrono::NaiveDateTime::parse_from_str(&format!("{date} {time}"), "%Y/%m/%d %H:%M:%S%.f")
+            jiff::civil::DateTime::strptime("%Y/%m/%d %H:%M:%S%.f", format!("{date} {time}"))
+        && let Ok(t) = t.to_zoned(jiff::tz::TimeZone::UTC)
     {
         let rest = parts.next().unwrap_or_default();
-        return format!(
-            "{} {rest}",
-            t.and_utc()
-                .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)
-        )
-        .into();
+        return format!("{} {rest}", t.timestamp()).into();
     }
     line.into()
 }
@@ -148,12 +144,12 @@ pub fn tail_per_source(sources: usize, total: i64) -> i64 {
 /// The API's timestamp in front of `line`, and the rest
 pub fn split_timestamp(line: &str) -> (Option<i64>, &str) {
     match line.split_once(' ') {
-        Some((first, rest)) => match chrono::DateTime::parse_from_rfc3339(first) {
-            Ok(t) => (t.timestamp_nanos_opt(), rest),
+        Some((first, rest)) => match first.parse::<jiff::Timestamp>() {
+            Ok(t) => (i64::try_from(t.as_nanosecond()).ok(), rest),
             Err(_) => (None, line),
         },
-        None => match chrono::DateTime::parse_from_rfc3339(line) {
-            Ok(t) => (t.timestamp_nanos_opt(), ""),
+        None => match line.parse::<jiff::Timestamp>() {
+            Ok(t) => (i64::try_from(t.as_nanosecond()).ok(), ""),
             Err(_) => (None, line),
         },
     }

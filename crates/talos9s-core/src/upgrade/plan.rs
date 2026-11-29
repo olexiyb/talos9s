@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, FixedOffset};
+use jiff::Timestamp;
 use serde::Serialize;
 use serde_json::Value as Json;
 use talos_rs::{EtcdMemberInfo, EtcdMemberStatus};
@@ -108,7 +108,7 @@ pub struct ObjectsFact {
 #[derive(Debug, Clone)]
 pub struct ClusterFacts {
     pub context: String,
-    pub now: DateTime<FixedOffset>,
+    pub now: Timestamp,
     pub nodes: Vec<NodeFacts>,
     /// API server version
     pub kubernetes_version: Fact<String>,
@@ -1137,7 +1137,7 @@ pub fn schematic_lookups(
 fn declarative(
     decl: &DeclarativeCheck,
     objects: Option<&Fact<Vec<Json>>>,
-    now: DateTime<FixedOffset>,
+    now: Timestamp,
     rolling: &[&str],
 ) -> Vec<Check> {
     let at = |node: Option<&str>, verdict, reason: String| Check {
@@ -1352,7 +1352,7 @@ mod tests {
         let statuses = (1..=3).map(|id| status(id, 1)).collect();
         ClusterFacts {
             context: "lab".to_string(),
-            now: DateTime::parse_from_rfc3339("2026-11-19T12:00:00Z").unwrap(),
+            now: "2026-11-19T12:00:00Z".parse().unwrap(),
             kube_nodes: Ok(nodes.iter().map(|n| kube_node(&n.name)).collect()),
             nodes,
             kubernetes_version: Ok("v1.34.2".to_string()),

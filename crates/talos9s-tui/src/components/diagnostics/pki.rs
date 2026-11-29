@@ -2,7 +2,7 @@
 //!
 //! Parses X.509 certificates to check expiry dates and provide warnings.
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use talos9s_core::constants::{CERT_CRITICAL_DAYS, CERT_WARN_DAYS};
 use x509_parser::prelude::*;
 
@@ -31,9 +31,9 @@ pub struct CertificateInfo {
     /// Issuer (CN or full issuer)
     pub issuer: String,
     /// Not valid before
-    pub not_before: DateTime<Utc>,
+    pub not_before: Timestamp,
     /// Not valid after (expiry)
-    pub not_after: DateTime<Utc>,
+    pub not_after: Timestamp,
     /// Days remaining until expiry (negative if expired)
     pub days_remaining: i64,
     /// Formatted time remaining (e.g., "9y 11m" or "45 days")
@@ -47,14 +47,20 @@ pub struct CertificateInfo {
     pub organizations: Vec<String>,
 }
 
+/// Whole days in `d`, truncated toward zero: 23 hours left is 0 days, not
+/// expired
+fn whole_days(d: jiff::SignedDuration) -> i64 {
+    d.as_secs() / 86_400
+}
+
 impl CertificateInfo {
     /// Status at `now`: expired only once `not_after` has passed (a
     /// certificate with 23 hours left has 0 whole days but is valid)
-    fn status_at(not_after: DateTime<Utc>, now: DateTime<Utc>) -> CertStatus {
+    fn status_at(not_after: Timestamp, now: Timestamp) -> CertStatus {
         if not_after <= now {
             return CertStatus::Expired;
         }
-        match not_after.signed_duration_since(now).num_days() {
+        match whole_days(not_after.duration_since(now)) {
             d if d <= CERT_CRITICAL_DAYS => CertStatus::Critical,
             d if d <= CERT_WARN_DAYS => CertStatus::Warning,
             _ => CertStatus::Valid,
@@ -72,15 +78,15 @@ impl CertificateInfo {
 
     /// Format the time to `not_after` in human-readable form: "5 days",
     /// "under 1 day", or for an expired one "5 days ago", "today"
-    fn format_time_remaining(not_after: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    fn format_time_remaining(not_after: Timestamp, now: Timestamp) -> String {
         if not_after <= now {
-            return match now.signed_duration_since(not_after).num_days() {
+            return match whole_days(now.duration_since(not_after)) {
                 0 => "today".to_string(),
                 1 => "1 day ago".to_string(),
                 d => format!("{d} days ago"),
             };
         }
-        let days = not_after.signed_duration_since(now).num_days();
+        let days = whole_days(not_after.duration_since(now));
         if days == 0 {
             "under 1 day".to_string()
         } else if days < 60 {
@@ -137,14 +143,14 @@ pub const KUBECONFIG_TIMEOUT: std::time::Duration = std::time::Duration::from_se
 
 /// Parse a PEM-encoded certificate and extract info
 pub fn parse_certificate(name: &str, pem_data: &[u8]) -> Result<CertificateInfo, String> {
-    parse_certificate_at(name, pem_data, Utc::now())
+    parse_certificate_at(name, pem_data, Timestamp::now())
 }
 
 /// [`parse_certificate`] with the time to judge expiry at
 pub fn parse_certificate_at(
     name: &str,
     pem_data: &[u8],
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<CertificateInfo, String> {
     // Parse PEM to get DER
     let pem = parse_x509_pem(pem_data)
@@ -184,14 +190,9 @@ pub fn parse_certificate_at(
     let not_before = cert.validity().not_before.to_datetime();
     let not_after = cert.validity().not_after.to_datetime();
 
-    // Convert to chrono DateTime
-    let not_before_chrono =
-        DateTime::from_timestamp(not_before.unix_timestamp(), 0).unwrap_or_else(Utc::now);
-    let not_after_chrono =
-        DateTime::from_timestamp(not_after.unix_timestamp(), 0).unwrap_or_else(Utc::now);
-
-    let duration = not_after_chrono.signed_duration_since(now);
-    let days_remaining = duration.num_days();
+    let not_before = Timestamp::from_second(not_before.unix_timestamp()).unwrap_or(now);
+    let not_after = Timestamp::from_second(not_after.unix_timestamp()).unwrap_or(now);
+    let days_remaining = whole_days(not_after.duration_since(now));
 
     // Check if this is a CA certificate
     let is_ca = cert
@@ -205,11 +206,11 @@ pub fn parse_certificate_at(
         name: name.to_string(),
         subject,
         issuer,
-        not_before: not_before_chrono,
-        not_after: not_after_chrono,
+        not_before,
+        not_after,
         days_remaining,
-        time_remaining: CertificateInfo::format_time_remaining(not_after_chrono, now),
-        status: CertificateInfo::status_at(not_after_chrono, now),
+        time_remaining: CertificateInfo::format_time_remaining(not_after, now),
+        status: CertificateInfo::status_at(not_after, now),
         is_ca,
         organizations,
     })
@@ -343,14 +344,14 @@ impl EncryptionStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Duration;
+    use jiff::SignedDuration as Duration;
 
-    fn now() -> DateTime<Utc> {
-        DateTime::from_timestamp(1_800_000_000, 0).unwrap()
+    fn now() -> Timestamp {
+        Timestamp::from_second(1_800_000_000).unwrap()
     }
 
-    fn in_days(days: i64) -> DateTime<Utc> {
-        now() + Duration::days(days)
+    fn in_days(days: i64) -> Timestamp {
+        now() + Duration::from_hours(days * 24)
     }
 
     #[test]
@@ -394,8 +395,8 @@ users:
         assert_eq!(fmt(in_days(365)), "1y");
         assert_eq!(fmt(in_days(400)), "1y 1m");
         assert_eq!(fmt(in_days(3650)), "10y");
-        assert_eq!(fmt(now() + Duration::hours(23)), "under 1 day");
-        assert_eq!(fmt(now() - Duration::hours(3)), "today");
+        assert_eq!(fmt(now() + Duration::from_hours(23)), "under 1 day");
+        assert_eq!(fmt(now() - Duration::from_hours(3)), "today");
         assert_eq!(fmt(in_days(-1)), "1 day ago");
         assert_eq!(fmt(in_days(-30)), "30 days ago");
     }
@@ -410,20 +411,23 @@ users:
         assert_eq!(status(in_days(7)), CertStatus::Critical);
         assert_eq!(status(in_days(1)), CertStatus::Critical);
         // 23 hours left: 0 whole days, but not expired
-        assert_eq!(status(now() + Duration::hours(23)), CertStatus::Critical);
+        assert_eq!(
+            status(now() + Duration::from_hours(23)),
+            CertStatus::Critical
+        );
         assert_eq!(status(now()), CertStatus::Expired);
         assert_eq!(status(in_days(-5)), CertStatus::Expired);
     }
 
     #[test]
     fn expiry_text_says_ago_once() {
-        let cert = |not_after: DateTime<Utc>| CertificateInfo {
+        let cert = |not_after: Timestamp| CertificateInfo {
             name: "talosconfig".into(),
             subject: String::new(),
             issuer: String::new(),
             not_before: now(),
             not_after,
-            days_remaining: not_after.signed_duration_since(now()).num_days(),
+            days_remaining: whole_days(not_after.duration_since(now())),
             time_remaining: CertificateInfo::format_time_remaining(not_after, now()),
             status: CertificateInfo::status_at(not_after, now()),
             is_ca: false,

@@ -9,12 +9,7 @@ all-features = true
 # RustSec: vulnerabilities and unsound crates fail; unmaintained crates fail
 # only when the workspace depends on them directly
 unmaintained = "workspace"
-ignore = [
-    # chrono is unmaintained and has no successor yet; talos9s uses it for
-    # timestamps, and cel and chrono-tz depend on it too. Revisit when the
-    # ecosystem moves (jiff).
-    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained, no replacement yet; also pulled in by cel and chrono-tz" },
-]
+ignore = []
 
 [licenses]
 # Permissive licenses only: a copyleft dependency would change what

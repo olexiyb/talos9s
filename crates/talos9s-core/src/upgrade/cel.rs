@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use cel::{Context, Program, Value};
-use chrono::{DateTime, FixedOffset};
+use jiff::Timestamp;
 use serde_json::Value as Json;
 
 /// A compiled expression
@@ -58,11 +58,11 @@ impl Expr {
     pub fn eval(&self, vars: &Vars<'_>) -> Result<bool, String> {
         let mut context = Context::default();
         context.add_variable_from_value("object", json_to_cel(vars.object));
-        context.add_variable_from_value("now", Value::Timestamp(vars.now));
+        context.add_variable_from_value("now", timestamp(vars.now));
         context.add_variable_from_value("node", Value::String(Arc::new(vars.node.to_string())));
         context.add_variable_from_value(
             "lastNodeReady",
-            vars.last_node_ready.map_or(Value::Null, Value::Timestamp),
+            vars.last_node_ready.map_or(Value::Null, timestamp),
         );
         match self.program.execute(&context) {
             Ok(Value::Bool(b)) => Ok(b),
@@ -75,9 +75,19 @@ impl Expr {
 /// What an expression sees
 pub struct Vars<'a> {
     pub object: &'a Json,
-    pub now: DateTime<FixedOffset>,
+    pub now: Timestamp,
     pub node: &'a str,
-    pub last_node_ready: Option<DateTime<FixedOffset>>,
+    pub last_node_ready: Option<Timestamp>,
+}
+
+/// `t` as a CEL timestamp. cel's are chrono's; its own `timestamp()` makes
+/// one from the RFC 3339 text, so talos9s needs no chrono of its own
+/// (unmaintained, RUSTSEC-2026-0543). Null if cel can't read it.
+fn timestamp(t: Timestamp) -> Value {
+    Program::compile(&format!("timestamp('{t}')"))
+        .ok()
+        .and_then(|p| p.execute(&Context::default()).ok())
+        .unwrap_or(Value::Null)
 }
 
 /// JSON to CEL, integers as `int` (so `x == 3` holds for a JSON 3), `uint`
@@ -108,8 +118,31 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn now() -> DateTime<FixedOffset> {
-        DateTime::parse_from_rfc3339("2026-11-19T12:00:00Z").unwrap()
+    fn now() -> Timestamp {
+        "2026-11-19T12:00:00Z".parse().unwrap()
+    }
+
+    /// `now` reaches CEL as the same timestamp, to the nanosecond
+    #[test]
+    fn now_is_a_cel_timestamp() {
+        let object = json!({});
+        assert_eq!(
+            eval(r#"now == timestamp("2026-11-19T12:00:00Z")"#, &object),
+            Ok(true)
+        );
+        let precise: Timestamp = "2026-11-19T12:00:00.123456789Z".parse().unwrap();
+        let vars = Vars {
+            object: &object,
+            now: precise,
+            node: "lab1",
+            last_node_ready: Some(now()),
+        };
+        let check = |expr: &str| Expr::compile(expr).unwrap().eval(&vars);
+        assert_eq!(
+            check(r#"now == timestamp("2026-11-19T12:00:00.123456789Z")"#),
+            Ok(true)
+        );
+        assert_eq!(check("now - lastNodeReady < duration(\"1s\")"), Ok(true));
     }
 
     fn eval(expr: &str, object: &Json) -> Result<bool, String> {

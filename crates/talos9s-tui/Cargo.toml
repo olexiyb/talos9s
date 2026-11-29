@@ -59,7 +59,7 @@ base64.workspace = true
 x509-parser.workspace = true
 
 # Date/time handling
-chrono.workspace = true
+jiff.workspace = true
 
 # Home directory
 dirs-next.workspace = true

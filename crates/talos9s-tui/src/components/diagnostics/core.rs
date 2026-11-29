@@ -494,7 +494,7 @@ fn cert_to_diagnostic_check(id: &str, name: &str, cert: &CertificateInfo) -> Dia
         "Subject: {}\nIssuer: {}\nExpires: {}\nDays remaining: {}",
         cert.subject,
         cert.issuer,
-        cert.not_after.format("%Y-%m-%d %H:%M:%S UTC"),
+        cert.not_after.strftime("%Y-%m-%d %H:%M:%S UTC"),
         cert.days_remaining
     );
 

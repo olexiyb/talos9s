@@ -15,7 +15,7 @@
 //! going in this process, or one that was interrupted. Reading and writing the
 //! files is the TUI's; this module formats, parses, filters and sorts.
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 const HEADER: &str = "#talos9s-run ";
@@ -58,13 +58,13 @@ pub struct RunHeader {
     pub operation: String,
     /// The equivalent commands a user would type
     pub commands: Vec<String>,
-    pub started: DateTime<Utc>,
+    pub started: Timestamp,
 }
 
 /// The last line of a finished run
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunEnd {
-    pub finished: DateTime<Utc>,
+    pub finished: Timestamp,
     pub status: RunStatus,
     /// Why it failed or was cancelled, or a summary
     pub message: Option<String>,
@@ -75,7 +75,7 @@ pub struct RunEnd {
 pub struct Run {
     pub header: RunHeader,
     pub end: Option<RunEnd>,
-    pub lines: Vec<(DateTime<Utc>, String)>,
+    pub lines: Vec<(Timestamp, String)>,
 }
 
 impl Run {
@@ -89,14 +89,14 @@ impl Run {
     }
 
     /// From start to end, or to the last output line when unfinished
-    pub fn took(&self) -> chrono::Duration {
+    pub fn took(&self) -> jiff::SignedDuration {
         let last = self
             .end
             .as_ref()
             .map(|e| e.finished)
             .or_else(|| self.lines.last().map(|(t, _)| *t))
             .unwrap_or(self.header.started);
-        last - self.header.started
+        last.duration_since(self.header.started)
     }
 }
 
@@ -107,15 +107,12 @@ pub fn format_header(header: &RunHeader) -> String {
 
 /// An output line, with its newline; line breaks in the text become spaces
 /// so one line stays one line
-pub fn format_line(time: DateTime<Utc>, text: &str) -> String {
+pub fn format_line(time: Timestamp, text: &str) -> String {
     let text: String = text
         .chars()
         .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
         .collect();
-    format!(
-        "{} {text}\n",
-        time.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
-    )
+    format!("{time:.3} {text}\n")
 }
 
 /// The end line, with its newline
@@ -145,9 +142,9 @@ pub fn parse_run(text: &str) -> Option<Run> {
         }
         let parsed = line
             .split_once(' ')
-            .and_then(|(t, rest)| Some((DateTime::parse_from_rfc3339(t).ok()?, rest)));
+            .and_then(|(t, rest)| Some((t.parse::<Timestamp>().ok()?, rest)));
         run.lines.push(match parsed {
-            Some((t, rest)) => (t.with_timezone(&Utc), rest.to_string()),
+            Some((t, rest)) => (t, rest.to_string()),
             None => (run.header.started, line.to_string()),
         });
     }
@@ -170,7 +167,7 @@ pub fn file_name(header: &RunHeader) -> String {
     };
     format!(
         "{}-{}-{}-{}.log",
-        header.started.format("%Y%m%d-%H%M%S"),
+        header.started.strftime("%Y%m%d-%H%M%S"),
         safe(&header.context),
         safe(&header.operation),
         safe(&header.target),
@@ -186,7 +183,7 @@ pub fn run_rows(
     filter: &str,
     running: impl Fn(&Run) -> bool,
 ) -> Vec<usize> {
-    let mut rows: Vec<(usize, DateTime<Utc>)> = runs
+    let mut rows: Vec<(usize, Timestamp)> = runs
         .iter()
         .enumerate()
         .filter(|(_, run)| {
@@ -215,8 +212,8 @@ pub fn run_rows(
 mod tests {
     use super::*;
 
-    fn time(s: &str) -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
+    fn time(s: &str) -> Timestamp {
+        s.parse().unwrap()
     }
 
     fn header(context: &str, op: &str, target: &str, started: &str) -> RunHeader {
@@ -248,7 +245,7 @@ mod tests {
         assert_eq!(run.end, Some(end));
         assert_eq!(run.lines.len(), 2);
         assert_eq!(run.lines[1].1, "two #end {\"x\":1}");
-        assert_eq!(run.took().num_seconds(), 192);
+        assert_eq!(run.took().as_secs(), 192);
         assert_eq!(run.status(false), RunStatus::Ok);
         assert!(parse_run("not a run\n").is_none());
     }
@@ -262,7 +259,7 @@ mod tests {
         let run = parse_run(&text).unwrap();
         assert_eq!(run.status(true), RunStatus::Running);
         assert_eq!(run.status(false), RunStatus::Interrupted);
-        assert_eq!(run.took().num_seconds(), 30);
+        assert_eq!(run.took().as_secs(), 30);
     }
 
     #[test]

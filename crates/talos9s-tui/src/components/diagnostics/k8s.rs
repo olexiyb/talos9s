@@ -732,7 +732,7 @@ pub async fn check_pod_health(
 
     Ok(pod_health_from(
         &pod_list.items,
-        chrono::Utc::now().timestamp(),
+        jiff::Timestamp::now().as_second(),
     ))
 }
 
@@ -1888,9 +1888,9 @@ mod tests {
     fn pod_health_lists_each_pod_once() {
         const NOW: i64 = 1_800_000_000;
         let created = |secs_ago: i64| {
-            chrono::DateTime::from_timestamp(NOW - secs_ago, 0)
+            jiff::Timestamp::from_second(NOW - secs_ago)
                 .unwrap()
-                .to_rfc3339()
+                .to_string()
         };
         let waiting = |reason: &str| {
             json!({"name": "c", "image": "i", "imageID": "", "ready": false, "restartCount": 4,

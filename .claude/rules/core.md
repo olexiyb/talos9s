@@ -41,5 +41,8 @@ Bugs that showed up here before:
   comment saying why each index is a boundary.
 - Counters go backwards (reboot, PID reuse, `available > total`): use
   saturating math and clamp percentages to 0-100.
-- Dates: chrono, never hand-rolled month tables; keep offsets, and give
-  invalid or zero dates a key that sorts below real ones.
+- Dates: jiff (`Timestamp`, `SignedDuration`, `civil` for dates without
+  a zone), never chrono (unmaintained; only cel still uses it, and its
+  timestamps are built through cel's own `timestamp()`) or hand-rolled
+  month tables. Keep offsets, and give invalid or zero dates a key that
+  sorts below real ones.

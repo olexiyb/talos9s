@@ -209,7 +209,7 @@ pub async fn gather(req: &Request<'_>) -> Result<ClusterFacts, String> {
 
     Ok(ClusterFacts {
         context: req.context.to_string(),
-        now: chrono::Utc::now().fixed_offset(),
+        now: jiff::Timestamp::now(),
         nodes,
         kubernetes_version,
         kube_nodes: kube_nodes.map(|nodes| nodes.into_iter().map(|(n, _, _)| n).collect()),

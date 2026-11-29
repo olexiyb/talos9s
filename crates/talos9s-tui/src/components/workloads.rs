@@ -695,7 +695,7 @@ impl WorkloadHealthComponent {
             });
         }
 
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         let problem_pods: Vec<ProblemPod> = pods
             .iter()
             .flatten()
@@ -761,7 +761,7 @@ impl WorkloadHealthComponent {
                         d.rs_owners.as_ref(),
                         &self.options,
                         self.pod_sort,
-                        chrono::Utc::now().timestamp(),
+                        jiff::Timestamp::now().as_second(),
                     );
                 }
                 return talos9s_core::workloads::list_rows(&d.workloads, &d.pods, &self.options);
@@ -1048,7 +1048,7 @@ impl WorkloadHealthComponent {
                 ])
             }
             ListRow::Member(pod) => {
-                let now = chrono::Utc::now().timestamp();
+                let now = jiff::Timestamp::now().as_second();
                 let (status, color) = Self::pod_status(pod, now);
                 let (ready, total) = pod.containers_ready();
                 let issue = pod.issue(now);
@@ -1134,7 +1134,7 @@ impl WorkloadHealthComponent {
 
     /// The pod list (`P`): one row per pod, the sorted column marked
     fn draw_pod_list(&mut self, frame: &mut Frame, area: Rect) {
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         let rows = self.list_rows();
         let selectable = Self::selectable(&rows);
         let table_rows: Vec<Row> = rows.iter().map(|r| self.pod_table_row(r, now)).collect();
@@ -1292,7 +1292,7 @@ impl WorkloadHealthComponent {
         let row = Self::selectable(&rows)
             .get(self.selected)
             .and_then(|&r| rows.get(r))?;
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         let dim = Style::default().dim();
         let mut lines = Vec::new();
         match row {
@@ -1385,7 +1385,7 @@ impl WorkloadHealthComponent {
         facts: Option<&PodFacts>,
     ) -> (Vec<Line<'static>>, Vec<String>) {
         let dim = Style::default().dim();
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         let mut lines = vec![Line::from(vec![
             Span::styled(
                 format!("Pod {namespace}/{name}"),
@@ -2111,9 +2111,7 @@ mod tests {
     const NOW: i64 = 1_800_000_000;
 
     fn ts(secs: i64) -> String {
-        chrono::DateTime::from_timestamp(secs, 0)
-            .unwrap()
-            .to_rfc3339()
+        jiff::Timestamp::from_second(secs).unwrap().to_string()
     }
 
     fn pod_json(v: k8s_openapi::serde_json::Value) -> Pod {

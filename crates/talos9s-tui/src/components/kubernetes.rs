@@ -1659,7 +1659,7 @@ async fn list_cluster(
         let limit = talos9s_core::constants::KUBERNETES_VIEW_TIMEOUT;
         async move { (k, crate::kube_list::list_within(&api, &params, limit).await) }
     });
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     let mut rows = Vec::new();
     let mut failed = Vec::new();
     let mut truncated = Vec::new();
@@ -1714,7 +1714,7 @@ async fn read_events(
     let list = crate::kube_list::list(&api, &params)
         .await
         .map_err(|e| crate::kube_list::error_text(&e))?;
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     let mut events: Vec<(i64, String)> = list
         .items
         .iter()
@@ -2089,7 +2089,7 @@ mod tests {
         };
         let mut obj = obj;
         redact(kind, &mut obj);
-        let status = status(kind, &obj, chrono::Utc::now().timestamp());
+        let status = status(kind, &obj, jiff::Timestamp::now().as_second());
         ObjectRow {
             id: row_id(cluster, &k, "apps", name),
             cluster: cluster.into(),

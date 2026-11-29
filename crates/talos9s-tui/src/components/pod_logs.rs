@@ -903,8 +903,8 @@ fn line_spans(
     let time = line
         .line
         .time
-        .and_then(|nanos| chrono::DateTime::from_timestamp(nanos.div_euclid(1_000_000_000), 0))
-        .map_or_else(|| " ".repeat(blank), |t| t.format(format).to_string());
+        .and_then(|nanos| jiff::Timestamp::from_second(nanos.div_euclid(1_000_000_000)).ok())
+        .map_or_else(|| " ".repeat(blank), |t| t.strftime(format).to_string());
     let color = crate::components::multi_logs::level_color(line.level);
     let text_style = match line.level {
         LogLevel::Error => Style::default().fg(Color::Red),

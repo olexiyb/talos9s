@@ -63,7 +63,8 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 # Utilities
-chrono = { version = "0.4", features = ["serde"] }
+# Time: timestamps, durations, the local zone (k8s-openapi uses it too)
+jiff = { version = "0.2", features = ["serde"] }
 dirs-next = "2"
 arboard = "3"
 

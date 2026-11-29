@@ -20,7 +20,7 @@ const HANDSHAKE_STALE_SECS: i64 = 180;
 /// Seconds since a KubeSpan peer's `lastHandshakeTime`; `None` when there
 /// was none (Go's zero time) or it can't be read
 fn handshake_age(time: &str, now: i64) -> Option<i64> {
-    let t = chrono::DateTime::parse_from_rfc3339(time).ok()?.timestamp();
+    let t = time.parse::<jiff::Timestamp>().ok()?.as_second();
     (t > 0).then(|| (now - t).max(0))
 }
 
@@ -327,7 +327,7 @@ impl NetworkStatsComponent {
                     _ => Style::default().fg(Color::Yellow),
                 };
 
-                let now = chrono::Utc::now().timestamp();
+                let now = jiff::Timestamp::now().as_second();
                 let (handshake, handshake_style) = match peer
                     .last_handshake
                     .as_deref()
@@ -470,9 +470,10 @@ mod tests {
 
     #[test]
     fn kubespan_handshake_age() {
-        let now = chrono::DateTime::parse_from_rfc3339("2026-11-01T20:35:00Z")
+        let now = "2026-11-01T20:35:00Z"
+            .parse::<jiff::Timestamp>()
             .unwrap()
-            .timestamp();
+            .as_second();
         assert_eq!(
             handshake_age("2026-11-01T20:33:22.402498694Z", now),
             Some(98)

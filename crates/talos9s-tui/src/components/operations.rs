@@ -727,8 +727,8 @@ impl OperationsComponent {
         let when = run
             .header
             .started
-            .with_timezone(&chrono::Local)
-            .format("%m-%d %H:%M")
+            .to_zoned(jiff::tz::TimeZone::system())
+            .strftime("%m-%d %H:%M")
             .to_string();
         Some((
             run.header.operation.clone(),
@@ -1413,8 +1413,8 @@ impl OperationsComponent {
                 let when = run
                     .header
                     .started
-                    .with_timezone(&chrono::Local)
-                    .format("%m-%d %H:%M:%S")
+                    .to_zoned(jiff::tz::TimeZone::system())
+                    .strftime("%m-%d %H:%M:%S")
                     .to_string();
                 Row::new(vec![
                     Cell::from("●").style(Style::default().fg(color)),
@@ -1506,8 +1506,8 @@ impl OperationsComponent {
                     format!(
                         " · started {}",
                         h.started
-                            .with_timezone(&chrono::Local)
-                            .format("%Y-%m-%d %H:%M:%S")
+                            .to_zoned(jiff::tz::TimeZone::system())
+                            .strftime("%Y-%m-%d %H:%M:%S")
                     ),
                     Style::default().dim(),
                 ),
@@ -2088,7 +2088,7 @@ fn fact_cells(facts: Option<&NodeFacts>, loading: bool) -> Vec<Span<'static>> {
         Some(TalosState::Up(secs)) => (
             format!(
                 "up {}",
-                talos9s_core::format_duration_human(chrono::Duration::seconds(
+                talos9s_core::format_duration_human(jiff::SignedDuration::from_secs(
                     i64::try_from(secs).unwrap_or(i64::MAX)
                 ))
             ),
@@ -2465,8 +2465,8 @@ mod tests {
         .into_iter()
         .enumerate()
         {
-            let started =
-                chrono::Utc::now() - chrono::Duration::hours(i64::try_from(i).unwrap() + 1);
+            let started = jiff::Timestamp::now()
+                - jiff::SignedDuration::from_hours(i64::try_from(i).unwrap() + 1);
             // The lab run was on lab1, the prod one on another node
             let n = if ctx == "lab" { "lab1" } else { "n1" };
             let h = RunHeader {

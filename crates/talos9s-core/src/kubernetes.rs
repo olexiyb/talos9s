@@ -94,8 +94,8 @@ fn to_i32(n: i64) -> i32 {
 
 /// Seconds since the RFC 3339 time at `path`, `None` when missing or invalid
 pub fn age_secs(v: &Value, path: &[&str], now: i64) -> Option<i64> {
-    let t = chrono::DateTime::parse_from_rfc3339(str_at(v, path)?).ok()?;
-    Some((now - t.timestamp()).max(0))
+    let t: jiff::Timestamp = str_at(v, path)?.parse().ok()?;
+    Some((now - t.as_second()).max(0))
 }
 
 /// Waiting reasons that mean a container won't start by itself
@@ -809,8 +809,8 @@ mod tests {
     const NOW: i64 = 1_800_000_000;
 
     fn ts(secs_ago: i64) -> String {
-        chrono::DateTime::from_timestamp(NOW - secs_ago, 0)
-            .map(|t| t.to_rfc3339())
+        jiff::Timestamp::from_second(NOW - secs_ago)
+            .map(|t| t.to_string())
             .unwrap_or_default()
     }
 
