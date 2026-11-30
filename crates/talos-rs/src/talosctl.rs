@@ -562,7 +562,25 @@ async fn get_resource_yaml(
     config_path: Option<&str>,
     resource: &[&str],
 ) -> Result<String, TalosError> {
-    get_resource_yaml_within(NODE_QUERY_TIMEOUT, context, node_ip, config_path, resource).await
+    // A read now and then stalls 10-20 s on its connection and then
+    // succeeds; a new talosctl process gets through at once. Only a
+    // timeout is retried, never an error.
+    retry_on_timeout(|| {
+        get_resource_yaml_within(NODE_QUERY_TIMEOUT, context, node_ip, config_path, resource)
+    })
+    .await
+}
+
+/// `attempt`, run again once when it times out (a `TalosError::Timeout`)
+async fn retry_on_timeout<T, F, Fut>(mut attempt: F) -> Result<T, TalosError>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, TalosError>>,
+{
+    match attempt().await {
+        Err(TalosError::Timeout(_)) => attempt().await,
+        other => other,
+    }
 }
 
 /// [`get_resource_yaml`] with its own time limit, for large resources
@@ -587,7 +605,7 @@ async fn get_resource_yaml_within(
     tokio::time::timeout(timeout, exec_talosctl_async(&args))
         .await
         .map_err(|_| {
-            TalosError::Connection(format!(
+            TalosError::Timeout(format!(
                 "talosctl get {} timed out after {}s",
                 resource.join(" "),
                 timeout.as_secs()
@@ -1484,6 +1502,44 @@ spec:
     }
 
     use super::*;
+
+    /// One stalled read is tried again; an error or a second stall is not
+    #[tokio::test]
+    async fn a_timeout_is_retried_once() {
+        use std::cell::Cell;
+        let tries = Cell::new(0);
+        let stalls_first = retry_on_timeout(|| {
+            tries.set(tries.get() + 1);
+            let n = tries.get();
+            async move {
+                if n == 1 {
+                    Err(TalosError::Timeout("stalled".into()))
+                } else {
+                    Ok(n)
+                }
+            }
+        })
+        .await;
+        assert_eq!(stalls_first.unwrap(), 2);
+
+        tries.set(0);
+        let always: Result<(), _> = retry_on_timeout(|| {
+            tries.set(tries.get() + 1);
+            async { Err(TalosError::Timeout("stalled".into())) }
+        })
+        .await;
+        assert!(matches!(always, Err(TalosError::Timeout(_))));
+        assert_eq!(tries.get(), 2);
+
+        tries.set(0);
+        let refused: Result<(), _> = retry_on_timeout(|| {
+            tries.set(tries.get() + 1);
+            async { Err(TalosError::Connection("refused".into())) }
+        })
+        .await;
+        assert!(matches!(refused, Err(TalosError::Connection(_))));
+        assert_eq!(tries.get(), 1, "errors aren't retried");
+    }
 
     #[test]
     fn parses_tailscale_link_addresses_and_routes() {

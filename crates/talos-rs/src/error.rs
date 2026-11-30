@@ -49,6 +49,10 @@ pub enum TalosError {
     #[error("Connection failed: {0}")]
     Connection(String),
 
+    /// No answer within the time limit (says which call and how long)
+    #[error("{0}")]
+    Timeout(String),
+
     /// The node answered, but not with what the call needs
     #[error("{0}")]
     Unexpected(String),
