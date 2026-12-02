@@ -114,6 +114,15 @@ pub enum NavMenuItem {
     Upgrade,
 }
 
+/// A row of the menu under its separator
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuRow {
+    /// A section's heading (its index in `NavMenuItem::GROUPS`)
+    Heading(usize),
+    /// An entry, 1-based as `selected_menu_item`
+    Entry(usize),
+}
+
 impl NavMenuItem {
     /// The menu's sections, in order: related views together. `ALL` is
     /// the same entries flattened.
@@ -182,26 +191,30 @@ impl NavMenuItem {
         NavMenuItem::Upgrade,
     ];
 
-    /// Rows the menu takes: the separator, a heading per section, the entries
-    pub const ROWS: usize = 1 + Self::GROUPS.len() + Self::ALL.len();
-
-    /// The 1-based entry (as `selected_menu_item`) on menu row `row`
-    /// (0 is the separator); `None` on the separator or a heading
-    pub fn entry_at_row(row: usize) -> Option<usize> {
-        // `next_row`: the section's heading
-        let mut next_row = 1;
-        let mut entry = 1;
-        for (_, items) in Self::GROUPS {
-            if row <= next_row {
-                return None; // the separator or the heading
+    /// The menu's rows under its separator, for `height` rows: all of them
+    /// when they fit. On a short screen the headings go first, then the
+    /// entries that can't open now (`hidden`, 1-based); what still doesn't
+    /// fit scrolls.
+    pub fn menu_rows(height: usize, hidden: impl Fn(usize) -> bool) -> Vec<MenuRow> {
+        let mut full = Vec::with_capacity(Self::GROUPS.len() + Self::ALL.len());
+        let mut entry = 0;
+        for (group, (_, items)) in Self::GROUPS.iter().enumerate() {
+            full.push(MenuRow::Heading(group));
+            for _ in *items {
+                entry += 1;
+                full.push(MenuRow::Entry(entry));
             }
-            if row <= next_row + items.len() {
-                return Some(entry + row - next_row - 1);
-            }
-            next_row += 1 + items.len();
-            entry += items.len();
         }
-        None
+        if full.len() <= height {
+            return full;
+        }
+        let entries = full.into_iter().filter(|r| matches!(r, MenuRow::Entry(_)));
+        if Self::ALL.len() <= height {
+            return entries.collect();
+        }
+        entries
+            .filter(|r| !matches!(*r, MenuRow::Entry(e) if hidden(e)))
+            .collect()
     }
 
     /// Opens only for a node: a cluster or group header shows a hint instead
@@ -384,6 +397,8 @@ pub struct ClusterComponent {
     run_status: Option<String>,
     /// First tree row shown, when the tree is taller than its pane
     tree_scroll: usize,
+    /// First menu row shown, when the menu is taller than its room
+    menu_scroll: usize,
     /// Scroll of the node pane (lines), the node it belongs to, and how far
     /// it can go (0 when everything fits; set per draw)
     details_scroll: usize,
@@ -402,8 +417,12 @@ struct HitMap {
     /// error/warning lines)
     node_list: Rect,
     node_rows: Vec<Option<NodeListItem>>,
-    /// Navigation menu area; row 0 is the separator, row `i` is item `i`
+    /// Navigation menu area and the entry (1-based) on each row drawn:
+    /// `None` for the separator and headings
     menu: Rect,
+    menu_rows: Vec<Option<usize>>,
+    /// Entries left out to fit a short screen: j/k step over them
+    menu_hidden: Vec<usize>,
     /// Details pane area
     details: Rect,
     /// Services list area in the node details (row 0 is its heading) and the
@@ -453,6 +472,7 @@ impl ClusterComponent {
             can_self_update: false,
             run_status: None,
             tree_scroll: 0,
+            menu_scroll: 0,
             details_scroll: 0,
             details_scroll_node: String::new(),
             details_max_scroll: 0,

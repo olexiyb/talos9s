@@ -309,8 +309,22 @@ impl ClusterComponent {
         let inner = block.inner(area);
         frame.render_widget(block, area);
 
-        // Split inner area: nodes list at top, nav menu at bottom
-        let menu_height = to_u16(NavMenuItem::ROWS);
+        // Split inner area: nodes list at top, nav menu at bottom. The list
+        // keeps 3 rows; the menu takes what it needs of the rest, giving up
+        // its headings, then the entries that can't open, then scrolling
+        let selected = self.selected_menu_item;
+        let node_selected = self.node_selected();
+        let hidden = |entry: usize| {
+            entry != selected
+                && !node_selected
+                && entry
+                    .checked_sub(1)
+                    .and_then(|i| NavMenuItem::ALL.get(i))
+                    .is_some_and(NavMenuItem::needs_node)
+        };
+        let room = usize::from(inner.height).saturating_sub(3);
+        let rows = NavMenuItem::menu_rows(room.saturating_sub(1), hidden);
+        let menu_height = to_u16((1 + rows.len()).min(room));
         let [list, menu] = Layout::vertical([
             Constraint::Min(3),              // Nodes list
             Constraint::Length(menu_height), // Navigation menu (vertical)
@@ -356,12 +370,34 @@ impl ClusterComponent {
         }
         self.hits.borrow_mut().menu = menu;
 
-        // Draw navigation menu
-        self.draw_nav_menu(frame, menu);
+        // Draw navigation menu, its scrollbar on the pane's right border
+        let border = Rect::new(
+            area.x + area.width.saturating_sub(1),
+            menu.y,
+            1,
+            menu.height,
+        );
+        self.draw_nav_menu(frame, menu, &rows, border);
     }
 
-    /// Draw the navigation menu (vertical list)
-    pub(super) fn draw_nav_menu(&self, frame: &mut Frame, area: Rect) {
+    /// A node (not a cluster or group header) is selected: entries that
+    /// need one can open
+    fn node_selected(&self) -> bool {
+        matches!(
+            self.selected_item,
+            NodeListItem::ControlPlaneNode(..) | NodeListItem::WorkerNode(..)
+        )
+    }
+
+    /// Draw the navigation menu (vertical list): `rows` under the
+    /// separator, scrolled to keep the selected entry in view
+    pub(super) fn draw_nav_menu(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        rows: &[MenuRow],
+        scrollbar: Rect,
+    ) {
         // Dim while a view has the keyboard, even though this side is the one
         // Left returns to
         let menu_focused = self.focused_pane == FocusedPane::Menu && !self.view_focused;
@@ -385,62 +421,104 @@ impl ClusterComponent {
         );
 
         // Entries that need a node stay in place but dim while a header is
-        // selected (hiding them would shift the menu with every tree move)
-        let node_selected = matches!(
-            self.selected_item,
-            NodeListItem::ControlPlaneNode(..) | NodeListItem::WorkerNode(..)
-        );
+        // selected (hiding them would shift the menu with every tree move),
+        // unless the screen is too short for them (`menu_rows`)
+        let node_selected = self.node_selected();
         let heading_style = Style::default().fg(Color::Gray).add_modifier(Modifier::DIM);
         let dim = Style::default().fg(Color::DarkGray);
+        let width = usize::from(area.width);
         // `selected_menu_item` is 1-based, 0 means not in the menu
-        let mut items: Vec<ListItem> = Vec::with_capacity(NavMenuItem::ROWS - 1);
+        let mut items: Vec<ListItem> = Vec::with_capacity(rows.len());
         let mut selected_row = None;
-        let mut entry = 0;
-        for (heading, group) in NavMenuItem::GROUPS {
-            let heading = if group.iter().all(NavMenuItem::needs_node) && !node_selected {
-                format!("{heading} · select one")
-            } else {
-                heading.to_string()
-            };
-            items.push(ListItem::new(crate::ui_ext::ellipsize(
-                Line::from(Span::styled(heading, heading_style)),
-                usize::from(area.width),
-            )));
-            for item in group {
-                entry += 1;
-                if entry == self.selected_menu_item {
-                    selected_row = Some(items.len());
+        for row in rows {
+            match *row {
+                MenuRow::Heading(group) => {
+                    let Some((heading, group)) = NavMenuItem::GROUPS.get(group) else {
+                        continue;
+                    };
+                    let heading = if group.iter().all(NavMenuItem::needs_node) && !node_selected {
+                        format!("{heading} · select one")
+                    } else {
+                        (*heading).to_string()
+                    };
+                    items.push(ListItem::new(crate::ui_ext::ellipsize(
+                        Line::from(Span::styled(heading, heading_style)),
+                        width,
+                    )));
                 }
-                let (hotkey_style, label_style) = if item.needs_node() && !node_selected {
-                    (dim, dim)
-                } else if entry == self.selected_menu_item {
-                    // The view shown on the right
-                    (
-                        crate::ui_ext::KEY.add_modifier(Modifier::BOLD),
-                        Style::default()
-                            .fg(Color::White)
-                            .add_modifier(Modifier::BOLD),
-                    )
-                } else {
-                    (
-                        crate::ui_ext::KEY.add_modifier(Modifier::BOLD),
-                        Style::default().fg(Color::Gray),
-                    )
-                };
-                let line = Line::from(vec![
-                    Span::raw(" "),
-                    Span::styled(item.hotkey(), hotkey_style),
-                    Span::styled(format!(" {}", item.label()), label_style),
-                ]);
-                items.push(ListItem::new(crate::ui_ext::ellipsize(
-                    line,
-                    usize::from(area.width),
-                )));
+                MenuRow::Entry(entry) => {
+                    let Some(item) = entry.checked_sub(1).and_then(|i| NavMenuItem::ALL.get(i))
+                    else {
+                        continue;
+                    };
+                    if entry == self.selected_menu_item {
+                        selected_row = Some(items.len());
+                    }
+                    let (hotkey_style, label_style) = if item.needs_node() && !node_selected {
+                        (dim, dim)
+                    } else if entry == self.selected_menu_item {
+                        // The view shown on the right
+                        (
+                            crate::ui_ext::KEY.add_modifier(Modifier::BOLD),
+                            Style::default()
+                                .fg(Color::White)
+                                .add_modifier(Modifier::BOLD),
+                        )
+                    } else {
+                        (
+                            crate::ui_ext::KEY.add_modifier(Modifier::BOLD),
+                            Style::default().fg(Color::Gray),
+                        )
+                    };
+                    let line = Line::from(vec![
+                        Span::raw(" "),
+                        Span::styled(item.hotkey(), hotkey_style),
+                        Span::styled(format!(" {}", item.label()), label_style),
+                    ]);
+                    items.push(ListItem::new(crate::ui_ext::ellipsize(line, width)));
+                }
             }
         }
+
+        // Too many rows even so: scroll, keeping the view shown in sight
+        let height = usize::from(list.height);
+        let mut scroll = self.menu_scroll;
+        if let Some(selected) = selected_row {
+            scroll = crate::ui_ext::scroll_into_view(scroll, selected, height);
+        }
+        scroll = scroll.min(rows.len().saturating_sub(height));
+        self.menu_scroll = scroll;
+        crate::ui_ext::draw_scrollbar(
+            frame,
+            Rect {
+                y: list.y,
+                height: list.height,
+                ..scrollbar
+            },
+            to_u16(rows.len()),
+            to_u16(scroll),
+        );
+        {
+            let mut hits = self.hits.borrow_mut();
+            hits.menu_rows = std::iter::once(None)
+                .chain(rows.iter().skip(scroll).take(height).map(|row| match row {
+                    MenuRow::Entry(entry) => Some(*entry),
+                    MenuRow::Heading(_) => None,
+                }))
+                .collect();
+            hits.menu_hidden = (1..=NavMenuItem::ALL.len())
+                .filter(|entry| !rows.contains(&MenuRow::Entry(*entry)))
+                .collect();
+        }
+        let items: Vec<ListItem> = items.into_iter().skip(scroll).take(height).collect();
+
         // The highlighted row is the selection: no marker column, so the
         // compact pane keeps room for the names
-        let mut state = ListState::default().with_selected(selected_row.filter(|_| menu_focused));
+        let mut state = ListState::default().with_selected(
+            selected_row
+                .filter(|_| menu_focused)
+                .and_then(|row| row.checked_sub(scroll)),
+        );
         frame.render_stateful_widget(
             List::new(items).highlight_style(
                 Style::default()

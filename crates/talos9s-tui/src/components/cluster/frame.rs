@@ -17,7 +17,10 @@ impl ClusterComponent {
                 return ClickTarget::Row;
             }
         } else if contains(hits.menu, column, row)
-            && NavMenuItem::entry_at_row((row - hits.menu.y) as usize).is_some()
+            && hits
+                .menu_rows
+                .get((row - hits.menu.y) as usize)
+                .is_some_and(Option::is_some)
         {
             return ClickTarget::Menu;
         }

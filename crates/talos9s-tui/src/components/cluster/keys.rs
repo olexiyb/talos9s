@@ -2,6 +2,30 @@
 
 use super::*;
 
+impl ClusterComponent {
+    /// Move the menu selection one entry up or down, over entries left out
+    /// to fit a short screen; it stops at the first and last
+    fn step_menu(&mut self, up: bool) {
+        let hidden = self.hits.borrow().menu_hidden.clone();
+        let mut entry = self.selected_menu_item;
+        loop {
+            let next = if up {
+                entry.checked_sub(1).filter(|e| *e >= 1)
+            } else {
+                Some(entry + 1).filter(|e| *e <= NavMenuItem::ALL.len())
+            };
+            let Some(next) = next else {
+                return;
+            };
+            entry = next;
+            if !hidden.contains(&entry) {
+                self.selected_menu_item = entry;
+                return;
+            }
+        }
+    }
+}
+
 impl Component for ClusterComponent {
     fn handle_mouse_event(&mut self, mouse: MouseEvent) -> Result<Option<Action>> {
         let (column, row) = (mouse.column, mouse.row);
@@ -76,8 +100,12 @@ impl Component for ClusterComponent {
                     }
                     Ok(None)
                 } else if in_menu {
-                    let row = (row - self.hits.borrow().menu.y) as usize;
-                    if let Some(idx) = NavMenuItem::entry_at_row(row) {
+                    let entry = {
+                        let hits = self.hits.borrow();
+                        let row = (row - hits.menu.y) as usize;
+                        hits.menu_rows.get(row).copied().flatten()
+                    };
+                    if let Some(idx) = entry {
                         self.focused_pane = FocusedPane::Menu;
                         self.selected_menu_item = idx;
                         return Ok(self.navigate_to_selected_menu());
@@ -124,11 +152,7 @@ impl Component for ClusterComponent {
                     FocusedPane::Nodes => {
                         self.navigate_up();
                     }
-                    FocusedPane::Menu => {
-                        if self.selected_menu_item > 1 {
-                            self.selected_menu_item -= 1;
-                        }
-                    }
+                    FocusedPane::Menu => self.step_menu(true),
                     FocusedPane::Services => {
                         let count = self.current_service_count();
                         if count > 0 && self.selected_service > 0 {
@@ -143,12 +167,7 @@ impl Component for ClusterComponent {
                     FocusedPane::Nodes => {
                         self.navigate_down();
                     }
-                    FocusedPane::Menu => {
-                        let menu_count = NavMenuItem::ALL.len();
-                        if self.selected_menu_item < menu_count {
-                            self.selected_menu_item += 1;
-                        }
-                    }
+                    FocusedPane::Menu => self.step_menu(false),
                     FocusedPane::Services => {
                         let count = self.current_service_count();
                         if count > 0 && self.selected_service < count - 1 {

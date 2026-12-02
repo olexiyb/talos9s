@@ -1123,24 +1123,112 @@ fn menu_groups_flatten_to_all() {
     assert_eq!(flat, NavMenuItem::ALL);
 }
 
-/// Rows map to entries past the separator and each section's heading
+/// The menu gives up rows in order on a short screen: headings first, then
+/// entries that can't open now; every other entry stays, in order
 #[test]
-fn menu_rows_skip_headings() {
-    assert_eq!(NavMenuItem::entry_at_row(0), None); // separator
-    assert_eq!(NavMenuItem::entry_at_row(1), None); // Overview
-    assert_eq!(NavMenuItem::entry_at_row(2), Some(1)); // Dashboard
-    assert_eq!(NavMenuItem::entry_at_row(5), Some(4)); // Processes
-    assert_eq!(NavMenuItem::entry_at_row(6), None); // Node
-    assert_eq!(NavMenuItem::entry_at_row(7), Some(5)); // Containers
-    let last = NavMenuItem::ROWS - 1;
+fn menu_rows_shrink_on_short_screens() {
+    let all = NavMenuItem::ALL.len();
+    let full = NavMenuItem::GROUPS.len() + all;
+    let entries = |rows: &[MenuRow]| -> Vec<usize> {
+        rows.iter()
+            .filter_map(|r| match r {
+                MenuRow::Entry(e) => Some(*e),
+                MenuRow::Heading(_) => None,
+            })
+            .collect()
+    };
+    let headings = |rows: &[MenuRow]| {
+        rows.iter()
+            .filter(|r| matches!(r, MenuRow::Heading(_)))
+            .count()
+    };
+    // Machine config and Extensions, as with a group selected
+    let hidden = |e: usize| {
+        matches!(
+            NavMenuItem::ALL.get(e - 1),
+            Some(NavMenuItem::Config | NavMenuItem::Extensions)
+        )
+    };
+
+    let rows = NavMenuItem::menu_rows(full, hidden);
+    assert_eq!(rows.len(), full);
+    assert_eq!(rows.first(), Some(&MenuRow::Heading(0)));
+    assert_eq!(entries(&rows), (1..=all).collect::<Vec<_>>());
+
+    let rows = NavMenuItem::menu_rows(full - 1, hidden);
+    assert_eq!(headings(&rows), 0);
+    assert_eq!(entries(&rows), (1..=all).collect::<Vec<_>>());
+
+    let rows = NavMenuItem::menu_rows(all - 1, hidden);
+    assert_eq!(rows.len(), all - 2);
+    assert!(entries(&rows).iter().all(|e| !hidden(*e)));
+    // Still too many: the caller scrolls, nothing more is dropped
+    assert_eq!(NavMenuItem::menu_rows(5, hidden).len(), all - 2);
+}
+
+/// A short pane: no headings, the last entry reachable with j and drawn,
+/// a click lands on the entry drawn there
+#[test]
+fn short_menu_scrolls_to_the_selected_entry() {
+    use ratatui::{Terminal, backend::TestBackend};
+    let mut comp = two_node_cluster();
+    comp.focused_pane = FocusedPane::Menu;
+    comp.selected_menu_item = 1;
+    // Header, the pane's borders, 3 tree rows and a 12-row menu
+    let mut terminal = Terminal::new(TestBackend::new(120, 20)).unwrap();
+    let draw = |comp: &mut ClusterComponent, terminal: &mut Terminal<TestBackend>| {
+        terminal
+            .draw(|f| {
+                comp.draw_frame(f, f.area(), None, false, false, None);
+            })
+            .unwrap();
+        terminal.backend().buffer().clone()
+    };
+    let text = |buffer: &ratatui::buffer::Buffer| -> String {
+        buffer
+            .content()
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect()
+    };
+    let screen = text(&draw(&mut comp, &mut terminal));
+    assert!(!screen.contains("Overview"), "headings go first");
+    assert!(screen.contains("Dashboard"));
+    for _ in 0..NavMenuItem::ALL.len() {
+        press(&mut comp, KeyCode::Char('j'));
+        draw(&mut comp, &mut terminal);
+    }
+    assert_eq!(comp.selected_menu_item, NavMenuItem::ALL.len());
+    let screen = text(&draw(&mut comp, &mut terminal));
+    assert!(screen.contains(NavMenuItem::Upgrade.label()));
+    assert!(!screen.contains("Dashboard"), "scrolled past the top");
+
+    // The last menu row is the last entry; clicking it selects it
+    let menu = comp.hits.borrow().menu;
+    let last = menu.y + menu.height - 1;
+    comp.selected_menu_item = 1;
+    assert_eq!(comp.click_target(menu.x + 2, last), ClickTarget::Menu);
     assert_eq!(
-        NavMenuItem::entry_at_row(last),
+        comp.hits.borrow().menu_rows.last().copied().flatten(),
         Some(NavMenuItem::ALL.len())
     );
-    assert_eq!(NavMenuItem::entry_at_row(last + 1), None);
-    // Every entry has exactly one row
-    let rows: Vec<usize> = (0..NavMenuItem::ROWS)
-        .filter_map(NavMenuItem::entry_at_row)
-        .collect();
-    assert_eq!(rows, (1..=NavMenuItem::ALL.len()).collect::<Vec<_>>());
+}
+
+/// With a group selected on a short screen, j steps over the entries
+/// that need a node (they aren't drawn)
+#[test]
+fn j_skips_entries_left_out() {
+    let mut comp = two_node_cluster();
+    comp.focused_pane = FocusedPane::Menu;
+    let containers = NavMenuItem::ALL
+        .iter()
+        .position(|i| *i == NavMenuItem::Containers)
+        .unwrap()
+        + 1;
+    comp.selected_menu_item = containers;
+    comp.hits.borrow_mut().menu_hidden = vec![containers + 1, containers + 2];
+    press(&mut comp, KeyCode::Char('j'));
+    assert_eq!(comp.selected_menu_item, containers + 3);
+    press(&mut comp, KeyCode::Char('k'));
+    assert_eq!(comp.selected_menu_item, containers);
 }
