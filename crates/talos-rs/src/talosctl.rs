@@ -8,14 +8,19 @@ use crate::error::TalosError;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-/// Execute a talosctl command asynchronously and return stdout
-async fn exec_talosctl_async(args: &[&str]) -> Result<String, TalosError> {
-    let output = tokio::process::Command::new("talosctl")
+/// Run talosctl and return what it printed, whether it succeeded or not
+async fn run_talosctl(args: &[&str]) -> Result<std::process::Output, TalosError> {
+    tokio::process::Command::new("talosctl")
         .args(args)
         .kill_on_drop(true)
         .output()
         .await
-        .map_err(TalosError::Io)?;
+        .map_err(TalosError::Io)
+}
+
+/// Execute a talosctl command asynchronously and return stdout
+async fn exec_talosctl_async(args: &[&str]) -> Result<String, TalosError> {
+    let output = run_talosctl(args).await?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -591,17 +596,7 @@ async fn get_resource_yaml_within(
     config_path: Option<&str>,
     resource: &[&str],
 ) -> Result<String, TalosError> {
-    let mut args = Vec::new();
-    if let Some(context) = context {
-        args.extend_from_slice(&["--context", context]);
-    }
-    if let Some(path) = config_path {
-        args.extend_from_slice(&["--talosconfig", path]);
-    }
-    args.extend_from_slice(&["-n", node_ip, "get"]);
-    args.extend_from_slice(resource);
-    args.extend_from_slice(&["-o", "yaml"]);
-
+    let args = get_command_args(context, node_ip, config_path, resource);
     tokio::time::timeout(timeout, exec_talosctl_async(&args))
         .await
         .map_err(|_| {
@@ -611,6 +606,134 @@ async fn get_resource_yaml_within(
                 timeout.as_secs()
             ))
         })?
+}
+
+/// `talosctl … -n <nodes> get <resource> [id] -o yaml`; `nodes` is one
+/// address or several joined by commas
+fn get_command_args<'a>(
+    context: Option<&'a str>,
+    nodes: &'a str,
+    config_path: Option<&'a str>,
+    resource: &[&'a str],
+) -> Vec<&'a str> {
+    let mut args = Vec::new();
+    if let Some(context) = context {
+        args.extend_from_slice(&["--context", context]);
+    }
+    if let Some(path) = config_path {
+        args.extend_from_slice(&["--talosconfig", path]);
+    }
+    args.extend_from_slice(&["-n", nodes, "get"]);
+    args.extend_from_slice(resource);
+    args.extend_from_slice(&["-o", "yaml"]);
+    args
+}
+
+/// At most this many nodes in one `talosctl get`: it reads them one after
+/// the other, and they share [`NODE_QUERY_TIMEOUT`]
+const NODES_PER_GET: usize = 10;
+
+/// [`get_resource_yaml`] for several nodes with one talosctl process (per
+/// [`NODES_PER_GET`]), the results in the order of `nodes`.
+///
+/// Leave out nodes known not to answer: talosctl first asks every node for
+/// its version and prints nothing at all when one doesn't reply. Nodes the
+/// shared call gave no answer for are then asked one by one, so a bad node
+/// costs the others time, not their data.
+async fn get_resource_yaml_for_nodes(
+    context: &str,
+    nodes: &[String],
+    config_path: Option<&str>,
+    resource: &[&str],
+) -> Vec<Result<String, TalosError>> {
+    let chunks = nodes.chunks(NODES_PER_GET).map(|nodes| async move {
+        if let [node] = nodes {
+            return vec![get_resource_yaml(Some(context), node, config_path, resource).await];
+        }
+        let joined = nodes.join(",");
+        let args = get_command_args(Some(context), &joined, config_path, resource);
+        let shared = match tokio::time::timeout(NODE_QUERY_TIMEOUT, run_talosctl(&args)).await {
+            Ok(Ok(output)) => split_by_node(
+                nodes,
+                &String::from_utf8_lossy(&output.stdout),
+                &String::from_utf8_lossy(&output.stderr),
+                output.status.success(),
+            ),
+            Ok(Err(_)) | Err(_) => nodes.iter().map(|_| None).collect(),
+        };
+        let answers = nodes.iter().zip(shared).map(|(node, answer)| async move {
+            match answer {
+                Some(answer) => answer,
+                None => {
+                    tracing::debug!(
+                        "talosctl get {}: no answer for {} in the shared call, asking it alone",
+                        resource.join(" "),
+                        node
+                    );
+                    // The second try already, so no retry on a timeout
+                    get_resource_yaml_within(
+                        NODE_QUERY_TIMEOUT,
+                        Some(context),
+                        node,
+                        config_path,
+                        resource,
+                    )
+                    .await
+                }
+            }
+        });
+        futures::future::join_all(answers).await
+    });
+    futures::future::join_all(chunks)
+        .await
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+/// Each node's documents from a `talosctl get` over several nodes, in the
+/// order of `nodes`. `None` for a node it gave no answer for.
+///
+/// talosctl labels every document with the node as it was passed to `-n`,
+/// and goes on with the next node when one fails, naming it on stderr
+/// (`error getting resource on node <node>: …`).
+fn split_by_node(
+    nodes: &[String],
+    stdout: &str,
+    stderr: &str,
+    success: bool,
+) -> Vec<Option<Result<String, TalosError>>> {
+    let mut docs: std::collections::HashMap<&str, Vec<&str>> = std::collections::HashMap::new();
+    for doc in stdout.split("\n---\n").filter(|d| !d.trim().is_empty()) {
+        let node = doc
+            .lines()
+            .find_map(|line| line.strip_prefix("node: "))
+            .map(|node| node.trim().trim_matches(['"', '\'']));
+        match node {
+            Some(node) if nodes.iter().any(|n| n == node) => {
+                docs.entry(node).or_default().push(doc);
+            }
+            // Whose is it? Dropping it could show a node as having none
+            _ => return nodes.iter().map(|_| None).collect(),
+        }
+    }
+    nodes
+        .iter()
+        .map(|node| {
+            let named = format!("node {node}: ");
+            let error = stderr.lines().find(|line| line.contains(&named));
+            match (docs.get(node.as_str()), error) {
+                // An answer: the node has no such resource
+                (_, Some(e)) if e.contains("code = NotFound") => {
+                    Some(Err(TalosError::Connection(e.to_string())))
+                }
+                (_, Some(_)) => None,
+                (Some(docs), None) => Some(Ok(docs.join("\n---\n"))),
+                // Nothing printed for it: an empty list, if all went well
+                (None, None) => success.then(|| Ok(String::new())),
+            }
+        })
+        .collect()
 }
 
 /// Addresses etcd advertises and listens on, from the EtcdSpec resource
@@ -771,64 +894,104 @@ pub async fn get_extensions_for_node(
     Ok(parse_extensions_yaml(&output))
 }
 
-/// Get the node's addresses, gateways, DNS servers and connectivity status
+/// Get each node's addresses, gateways, DNS servers, connectivity status,
+/// Tailscale link and KubeSpan peers, in the order of `nodes`
 ///
-/// Executes (concurrently) against `node_ip`:
-/// `get nodeaddress current-no-k8s`, `get routestatus`, `get resolvers`,
-/// `get networkstatus`. Fields whose query fails are left empty / `None`;
-/// an error is returned only if every query fails.
-pub async fn get_node_network_info(
+/// One `talosctl get` per resource covers all nodes (see
+/// [`get_resource_yaml_for_nodes`]; leave out nodes that don't answer).
+/// Fields whose query fails are left empty / `None`; a node is an error only
+/// if all its basic queries fail.
+pub async fn get_network_info_for_nodes(
     context: &str,
-    node_ip: &str,
+    nodes: &[String],
     config_path: Option<&str>,
-) -> Result<NodeNetworkInfo, TalosError> {
-    let (addresses, routes, resolvers, status, ts_link, address_status, kubespan) = tokio::join!(
-        get_resource_yaml(
-            Some(context),
-            node_ip,
-            config_path,
-            &["nodeaddress", "current-no-k8s"]
-        ),
-        get_resource_yaml(Some(context), node_ip, config_path, &["routestatus"]),
-        get_resource_yaml(Some(context), node_ip, config_path, &["resolvers"]),
-        get_resource_yaml(Some(context), node_ip, config_path, &["networkstatus"]),
-        get_resource_yaml(
-            Some(context),
-            node_ip,
-            config_path,
-            &["linkstatus", TAILSCALE_LINK]
-        ),
-        get_resource_yaml(Some(context), node_ip, config_path, &["addressstatus"]),
-        get_resource_yaml(Some(context), node_ip, config_path, &["kubespanpeerstatus"]),
+) -> Vec<Result<NodeNetworkInfo, TalosError>> {
+    let get = |resource: &'static [&'static str]| {
+        get_resource_yaml_for_nodes(context, nodes, config_path, resource)
+    };
+    let (addresses, routes, resolvers, status, ts_links, address_status, kubespan) = tokio::join!(
+        get(&["nodeaddress", "current-no-k8s"]),
+        get(&["routestatus"]),
+        get(&["resolvers"]),
+        get(&["networkstatus"]),
+        get(&["linkstatus", TAILSCALE_LINK]),
+        get(&["addressstatus"]),
+        get(&["kubespanpeerstatus"]),
     );
-
-    if let (Err(e), Err(_), Err(_), Err(_)) = (&addresses, &routes, &resolvers, &status) {
-        return Err(TalosError::Connection(e.to_string()));
-    }
-
-    // No tailscale0 link (the get fails with NotFound): no Tailscale
-    let tailscale = ts_link.ok().and_then(|link| {
-        parse_tailscale_link(
-            &link,
-            address_status.as_deref().unwrap_or(""),
-            routes.as_deref().unwrap_or(""),
+    addresses
+        .into_iter()
+        .zip(routes)
+        .zip(resolvers)
+        .zip(status)
+        .zip(ts_links)
+        .zip(address_status)
+        .zip(kubespan)
+        .map(
+            |(
+                (((((addresses, routes), resolvers), status), ts_link), address_status),
+                kubespan,
+            )| {
+                NodeNetworkYaml {
+                    addresses,
+                    routes,
+                    resolvers,
+                    status,
+                    ts_link,
+                    address_status,
+                    kubespan,
+                }
+                .parse()
+            },
         )
-    });
+        .collect()
+}
 
-    Ok(NodeNetworkInfo {
-        tailscale,
-        kubespan_peers: kubespan.ok().map(|y| parse_kubespan_peers_yaml(&y)),
-        addresses: addresses
-            .map(|y| parse_spec_string_list(&y, "addresses"))
-            .unwrap_or_default(),
-        gateways: routes
-            .map(|y| parse_default_gateways(&y))
-            .unwrap_or_default(),
-        dns_servers: resolvers
-            .map(|y| parse_spec_string_list(&y, "dnsServers"))
-            .unwrap_or_default(),
-        connectivity_ready: status.ok().and_then(|y| parse_connectivity_ready(&y)),
-    })
+/// One node's `talosctl get` outputs behind its [`NodeNetworkInfo`]
+struct NodeNetworkYaml {
+    addresses: Result<String, TalosError>,
+    routes: Result<String, TalosError>,
+    resolvers: Result<String, TalosError>,
+    status: Result<String, TalosError>,
+    ts_link: Result<String, TalosError>,
+    address_status: Result<String, TalosError>,
+    kubespan: Result<String, TalosError>,
+}
+
+impl NodeNetworkYaml {
+    fn parse(self) -> Result<NodeNetworkInfo, TalosError> {
+        if let (Err(e), Err(_), Err(_), Err(_)) =
+            (&self.addresses, &self.routes, &self.resolvers, &self.status)
+        {
+            return Err(TalosError::Connection(e.to_string()));
+        }
+
+        // No tailscale0 link (the get fails with NotFound): no Tailscale
+        let tailscale = self.ts_link.ok().and_then(|link| {
+            parse_tailscale_link(
+                &link,
+                self.address_status.as_deref().unwrap_or(""),
+                self.routes.as_deref().unwrap_or(""),
+            )
+        });
+
+        Ok(NodeNetworkInfo {
+            tailscale,
+            kubespan_peers: self.kubespan.ok().map(|y| parse_kubespan_peers_yaml(&y)),
+            addresses: self
+                .addresses
+                .map(|y| parse_spec_string_list(&y, "addresses"))
+                .unwrap_or_default(),
+            gateways: self
+                .routes
+                .map(|y| parse_default_gateways(&y))
+                .unwrap_or_default(),
+            dns_servers: self
+                .resolvers
+                .map(|y| parse_spec_string_list(&y, "dnsServers"))
+                .unwrap_or_default(),
+            connectivity_ready: self.status.ok().and_then(|y| parse_connectivity_ready(&y)),
+        })
+    }
 }
 
 /// Iterate over the `spec` of each document in multi-document talosctl YAML
@@ -1964,6 +2127,102 @@ spec:
         // Should have parsed the valid document
         assert_eq!(members.len(), 1);
         assert_eq!(members[0].id, "valid");
+    }
+
+    #[test]
+    fn shared_get_is_split_by_node() {
+        let nodes = ["192.0.2.1", "192.0.2.11", "fd00::3"].map(String::from);
+        let doc =
+            |node: &str, id: &str| format!("node: {node}\nmetadata:\n    id: {id}\nspec: {{}}");
+        let ok = |answer: &Option<Result<String, TalosError>>| match answer {
+            Some(Ok(yaml)) => yaml.clone(),
+            other => panic!("not an answer: {other:?}"),
+        };
+
+        // Interleaved documents, and a node with none: an empty list
+        let stdout = [
+            doc("192.0.2.11", "a"),
+            doc("192.0.2.1", "b"),
+            doc("192.0.2.11", "c"),
+        ];
+        let split = split_by_node(&nodes, &(stdout.join("\n---\n") + "\n"), "", true);
+        assert_eq!(ok(&split[0]).trim(), doc("192.0.2.1", "b"));
+        assert_eq!(
+            resource_documents::<serde_json::Value>(&ok(&split[1])).count(),
+            2
+        );
+        assert_eq!(ok(&split[2]), "");
+
+        // One node lacks the resource, one fails: only the latter is asked
+        // again. `192.0.2.1` must not match the error about `192.0.2.11`.
+        let stderr = "error getting resource on node 192.0.2.11: rpc error: code = NotFound desc = resource LinkStatuses.net.talos.dev(network/tailscale0@undefined) doesn't exist\n\
+                      error getting resource on node fd00::3: rpc error: code = Unavailable desc = connection refused\n";
+        let split = split_by_node(&nodes, &doc("192.0.2.1", "tailscale0"), stderr, false);
+        assert_eq!(ok(&split[0]), doc("192.0.2.1", "tailscale0"));
+        assert!(matches!(split[1], Some(Err(_))));
+        assert!(split[2].is_none());
+
+        // The version check failed: nothing printed is not "nothing there"
+        let stderr = "192.0.2.11: error getting server version: rpc error: code = Unavailable";
+        let split = split_by_node(&nodes, "", stderr, false);
+        assert!(split.iter().all(Option::is_none));
+
+        // A document of no known node: none of the output is trusted
+        let split = split_by_node(&nodes, &doc("node-1", "a"), "", true);
+        assert!(split.iter().all(Option::is_none));
+    }
+
+    /// The shared call gives each node what asking it alone does.
+    /// `TALOS9S_LIVE_CONTEXT=lab TALOS9S_LIVE_NODES=192.0.2.1,192.0.2.2`
+    #[tokio::test]
+    #[ignore = "needs a live cluster"]
+    async fn live_shared_get_matches_single() {
+        let context = std::env::var("TALOS9S_LIVE_CONTEXT").unwrap();
+        let nodes: Vec<String> = std::env::var("TALOS9S_LIVE_NODES")
+            .unwrap()
+            .split(',')
+            .map(String::from)
+            .collect();
+        let started = std::time::Instant::now();
+        let shared = get_network_info_for_nodes(&context, &nodes, None).await;
+        println!("{} nodes in {:?}", nodes.len(), started.elapsed());
+        for (i, (node, shared)) in nodes.iter().zip(shared).enumerate() {
+            let shared = shared.unwrap();
+            let alone = get_network_info_for_nodes(&context, std::slice::from_ref(node), None)
+                .await
+                .remove(0)
+                .unwrap();
+            assert!(!shared.addresses.is_empty());
+            assert_eq!(shared.addresses, alone.addresses);
+            assert_eq!(shared.gateways, alone.gateways);
+            assert_eq!(shared.dns_servers, alone.dns_servers);
+            assert_eq!(shared.connectivity_ready, alone.connectivity_ready);
+            let link = |info: &NodeNetworkInfo| {
+                let ts = info.tailscale.as_ref()?;
+                Some((ts.up, ts.mtu, ts.addresses.clone()))
+            };
+            assert_eq!(link(&shared), link(&alone));
+            let peers = |info: &NodeNetworkInfo| info.kubespan_peers.as_ref().map(Vec::len);
+            assert_eq!(peers(&shared), peers(&alone));
+            println!("node {i}: same, KubeSpan peers {:?}", peers(&shared));
+        }
+    }
+
+    /// A dead node among the others costs them time, not their data
+    #[tokio::test]
+    #[ignore = "needs a live cluster"]
+    async fn live_dead_node_costs_only_itself() {
+        let context = std::env::var("TALOS9S_LIVE_CONTEXT").unwrap();
+        let mut nodes = vec!["192.0.2.1".to_string()];
+        let live = std::env::var("TALOS9S_LIVE_NODES").unwrap();
+        nodes.extend(live.split(',').map(String::from));
+        let started = std::time::Instant::now();
+        let infos = get_network_info_for_nodes(&context, &nodes, None).await;
+        println!("{} nodes in {:?}", nodes.len(), started.elapsed());
+        assert!(infos[0].is_err());
+        for info in &infos[1..] {
+            assert!(!info.as_ref().unwrap().addresses.is_empty());
+        }
     }
 
     #[test]

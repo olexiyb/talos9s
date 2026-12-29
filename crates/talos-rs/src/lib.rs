@@ -122,6 +122,6 @@ pub use talosctl::{
     get_discovery_members_with_retry, get_disks_for_node, get_disks_insecure,
     get_etcd_spec_for_node, get_extensions_for_node, get_kubespan_peers_for_node,
     get_kubespan_settings_for_node, get_machine_config_for_node, get_machine_config_text_for_node,
-    get_machine_status_for_node, get_node_network_info, get_volume_key_types_for_node,
+    get_machine_status_for_node, get_network_info_for_nodes, get_volume_key_types_for_node,
     get_volume_status_for_node, get_volume_status_insecure, is_kubespan_enabled_for_node,
 };

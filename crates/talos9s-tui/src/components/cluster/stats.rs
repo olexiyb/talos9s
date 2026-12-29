@@ -4,9 +4,13 @@ use super::*;
 
 /// How often the selected node's network summary (with Tailscale, KubeSpan
 /// peers and clock offset) is re-fetched. It changes rarely and costs seven
-/// talosctl invocations per node, so this is much slower than the stats
-/// auto-refresh.
+/// talosctl invocations (for all selected nodes together), so this is much
+/// slower than the stats auto-refresh.
 pub(super) const NETWORK_INFO_REFRESH: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How long a node may take to answer before its network summary is read;
+/// the other selected nodes' summaries wait for it
+const NETWORK_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 impl ClusterComponent {
     /// Collect a finished network summary fetch and start one for the selected
@@ -53,6 +57,8 @@ impl ClusterComponent {
         };
         let targets: Vec<((String, String), String)> = nodes
             .into_iter()
+            // Offline nodes are re-checked by the cluster refresh
+            .filter(|node| !cluster.offline.contains_key(node))
             .filter_map(|node| {
                 let ip = cluster.node_ips.get(&node)?.clone();
                 let key = (cluster.name.clone(), node);
@@ -71,24 +77,55 @@ impl ClusterComponent {
         let config_path = self.config_path.clone();
         let client = cluster.client.clone();
         self.network_fetch = Some(tokio::spawn(async move {
-            let fetches = targets.into_iter().map(|(key, ip)| {
-                let context = &context;
-                let config_path = config_path.as_deref();
-                let node_client = client.as_ref().map(|c| c.with_node(&ip));
-                async move {
-                    let (result, clock) = tokio::join!(
-                        talos_rs::get_node_network_info(context, &ip, config_path),
-                        async {
-                            match node_client {
-                                Some(c) => fetch_node_clock(c).await,
-                                None => None,
-                            }
-                        }
-                    );
-                    (key, result, clock)
+            let node_client = |ip: &str| client.as_ref().map(|c| c.with_node(ip));
+            let infos = async {
+                // One node that doesn't answer fails the talosctl call it
+                // shares with the others, so find out first, on the open
+                // connections
+                let answers = futures::future::join_all(targets.iter().map(|(_, ip)| async {
+                    match node_client(ip) {
+                        Some(c) => tokio::time::timeout(NETWORK_PROBE_TIMEOUT, c.version())
+                            .await
+                            .is_ok_and(|version| version.is_ok()),
+                        None => true,
+                    }
+                }))
+                .await;
+                let answering: Vec<String> = targets
+                    .iter()
+                    .zip(&answers)
+                    .filter(|(_, answers)| **answers)
+                    .map(|((_, ip), _)| ip.clone())
+                    .collect();
+                let mut infos = talos_rs::get_network_info_for_nodes(
+                    &context,
+                    &answering,
+                    config_path.as_deref(),
+                )
+                .await
+                .into_iter();
+                answers
+                    .into_iter()
+                    .map(|answers| {
+                        answers.then(|| infos.next()).flatten().unwrap_or_else(|| {
+                            Err(talos_rs::TalosError::Timeout("node did not answer".into()))
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let clocks = futures::future::join_all(targets.iter().map(|(_, ip)| async {
+                match node_client(ip) {
+                    Some(c) => fetch_node_clock(c).await,
+                    None => None,
                 }
-            });
-            futures::future::join_all(fetches).await
+            }));
+            let (infos, clocks) = tokio::join!(infos, clocks);
+            targets
+                .into_iter()
+                .zip(infos)
+                .zip(clocks)
+                .map(|(((key, _), info), clock)| (key, info, clock))
+                .collect()
         }));
     }
 

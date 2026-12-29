@@ -888,7 +888,6 @@ impl ClusterData {
     }
 }
 
-/// Background `get_node_network_info` calls, keyed by (context, node name)
 /// Stats of one node, fetched in the background for the selected node.
 /// A call that failed or timed out is `None`, keeping the previous values.
 pub(super) struct NodeStatsFetch {
@@ -905,6 +904,7 @@ pub(super) struct NodeStatsFetch {
 /// How long each selected-node stats call may take
 pub(super) const NODE_STATS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// Background network summary fetch, keyed by (context, node name)
 pub(super) type NetworkFetch = tokio::task::JoinHandle<
     Vec<(
         (String, String),

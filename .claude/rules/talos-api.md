@@ -11,7 +11,10 @@ paths:
   API isn't exposed on `:50000`). Every call goes through
   `get_resource_yaml` / `get_resource_yaml_within` with a timeout (10s, longer
   for large resources such as the machine config); parse with serde-saphyr
-  into `serde_json::Value`.
+  into `serde_json::Value`. The same resource from several nodes: one
+  process with `get_resource_yaml_for_nodes`, not one per node. A node that
+  doesn't answer fails that whole call (talosctl checks every node's version
+  first), so leave out nodes known to be down.
 - `config.rs` / `auth.rs`: talosconfig (`$TALOSCONFIG`, `~/.talos/config`),
   client certs (PEM, handed to tonic's TLS config).
 
