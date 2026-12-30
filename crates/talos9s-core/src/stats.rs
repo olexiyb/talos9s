@@ -37,7 +37,7 @@ pub fn used_of_total(used: u64, total: u64) -> String {
 /// assert_eq!(used_pct(5, 0), None);
 /// ```
 pub fn used_pct(used: u64, total: u64) -> Option<f32> {
-    (total > 0).then(|| used as f32 / total as f32 * 100.0)
+    (total > 0).then_some(used as f32 / total as f32 * 100.0)
 }
 
 /// Bytes to GiB, for display

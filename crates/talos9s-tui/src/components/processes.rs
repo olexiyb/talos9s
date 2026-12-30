@@ -208,7 +208,7 @@ impl ProcessesData {
         let (weighted, cores) = sampled.fold((0.0, 0), |(w, c), (pct, count)| {
             (w + pct * count as f32, c + count)
         });
-        (cores > 0).then(|| weighted / cores as f32)
+        (cores > 0).then_some(weighted / cores as f32)
     }
 
     fn cpu_percent(&self, proc: &NodeProcess) -> f32 {
